@@ -88,6 +88,8 @@ mkdir -p \
 cp "$app_dir/Contents/Resources/AppIcon.icns" "$agent_dir/Contents/Resources/AppIcon.icns"
 cp "$repo_dir/scripts/start-via-terminal.sh" "$app_dir/Contents/Resources/start-via-terminal.sh"
 chmod +x "$app_dir/Contents/Resources/start-via-terminal.sh"
+cp "$repo_dir/scripts/start-via-open.sh" "$app_dir/Contents/Resources/start-via-open.sh"
+chmod +x "$app_dir/Contents/Resources/start-via-open.sh"
 
 /usr/bin/swiftc \
     "$repo_dir/Sources/DockClickToggle/main.swift" \

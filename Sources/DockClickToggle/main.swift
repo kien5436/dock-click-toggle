@@ -83,8 +83,10 @@ final class StatusStore {
 
 final class DockClickToggle {
     private var eventTap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
     private var heartbeatTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
+    private var sessionObservers: [NSObjectProtocol] = []
     private var pendingClick: PendingClick?
     private var dockItemCache: [DockItem] = []
     private var lastDockCacheRefresh = Date.distantPast
@@ -108,34 +110,7 @@ final class DockClickToggle {
             Darwin.exit(1)
         }
 
-        let mask =
-            (1 << CGEventType.leftMouseDown.rawValue) |
-            (1 << CGEventType.leftMouseUp.rawValue) |
-            (1 << CGEventType.leftMouseDragged.rawValue) |
-            (1 << CGEventType.tapDisabledByTimeout.rawValue) |
-            (1 << CGEventType.tapDisabledByUserInput.rawValue)
-
-        let callback: CGEventTapCallBack = { _, type, event, userInfo in
-            guard let userInfo else { return Unmanaged.passUnretained(event) }
-            let instance = Unmanaged<DockClickToggle>.fromOpaque(userInfo).takeUnretainedValue()
-            return instance.handle(type: type, event: event)
-        }
-
-        for attempt in 0..<3 {
-            eventTap = CGEvent.tapCreate(
-                tap: .cgSessionEventTap,
-                place: .headInsertEventTap,
-                options: .defaultTap,
-                eventsOfInterest: CGEventMask(mask),
-                callback: callback,
-                userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
-            )
-            if eventTap != nil { break }
-            fputs("DockClickToggle: event tap attempt \(attempt + 1) failed, retrying in 2s...\n", stderr)
-            Thread.sleep(forTimeInterval: 2)
-        }
-
-        guard let eventTap else {
+        guard createAndAttachEventTap() else {
             writeStatus(
                 state: "FAIL",
                 eventTapCreated: false,
@@ -145,37 +120,128 @@ final class DockClickToggle {
             Darwin.exit(1)
         }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0)
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-        CGEvent.tapEnable(tap: eventTap, enable: true)
+        registerSessionObservers()
         writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
         startHeartbeat()
         fputs("DockClickToggle: running.\n", stderr)
         CFRunLoopRun()
     }
 
+    private func eventTapMask() -> CGEventMask {
+        let mask =
+            (1 << CGEventType.leftMouseDown.rawValue) |
+            (1 << CGEventType.leftMouseUp.rawValue) |
+            (1 << CGEventType.leftMouseDragged.rawValue) |
+            (1 << CGEventType.tapDisabledByTimeout.rawValue) |
+            (1 << CGEventType.tapDisabledByUserInput.rawValue)
+        return CGEventMask(mask)
+    }
+
+    private func eventTapCallback() -> CGEventTapCallBack {
+        { _, type, event, userInfo in
+            guard let userInfo else { return Unmanaged.passUnretained(event) }
+            let instance = Unmanaged<DockClickToggle>.fromOpaque(userInfo).takeUnretainedValue()
+            return instance.handle(type: type, event: event)
+        }
+    }
+
+    private func createAndAttachEventTap() -> Bool {
+        let callback = eventTapCallback()
+        for attempt in 0..<3 {
+            guard let tap = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: eventTapMask(),
+                callback: callback,
+                userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+            ) else {
+                fputs("DockClickToggle: event tap attempt \(attempt + 1) failed, retrying in 2s...\n", stderr)
+                Thread.sleep(forTimeInterval: 2)
+                continue
+            }
+            eventTap = tap
+            consecutiveTimeouts = 0
+            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+            runLoopSource = source
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            return true
+        }
+        return false
+    }
+
+    private func detachEventTap() {
+        if let eventTap {
+            CGEvent.tapEnable(tap: eventTap, enable: false)
+            CFMachPortInvalidate(eventTap)
+            self.eventTap = nil
+        }
+        if let runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
+            self.runLoopSource = nil
+        }
+    }
+
+    private func recoverEventTap(reason: String) {
+        if isRecoveringEventTap { return }
+        isRecoveringEventTap = true
+        writeStatus(state: "RECOVERING", eventTapCreated: false, lastError: reason)
+        fputs("DockClickToggle: recovering event tap (\(reason))...\n", stderr)
+        detachEventTap()
+        if createAndAttachEventTap() {
+            isRecoveringEventTap = false
+            consecutiveTimeouts = 0
+            writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
+            fputs("DockClickToggle: event tap recovered (\(reason)).\n", stderr)
+        } else {
+            isRecoveringEventTap = false
+            writeStatus(state: "FAIL", eventTapCreated: false, lastError: "event_tap_recreate_failed")
+            fputs("DockClickToggle: event tap recovery failed (\(reason)).\n", stderr)
+        }
+    }
+
+    private func registerSessionObservers() {
+        let center = NSWorkspace.shared.notificationCenter
+        let names: [NSNotification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ]
+        for name in names {
+            let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.recoverEventTap(reason: "session_wake")
+            }
+            sessionObservers.append(observer)
+        }
+
+        let distributed = DistributedNotificationCenter.default()
+        for name in ["com.apple.screenIsUnlocked", "com.apple.screensaver.didstop"] {
+            let observer = distributed.addObserver(
+                forName: NSNotification.Name(name),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.recoverEventTap(reason: "screen_unlocked")
+            }
+            sessionObservers.append(observer)
+        }
+    }
+
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let eventTap {
-                consecutiveTimeouts += 1
-                if consecutiveTimeouts > maxConsecutiveTimeouts {
-                    fputs("DockClickToggle: event tap disabled \(consecutiveTimeouts) times. Re-enabling after 2s.\n", stderr)
-                    consecutiveTimeouts = 0
-                    isRecoveringEventTap = true
-                    writeStatus(
-                        state: "RECOVERING",
-                        eventTapCreated: false,
-                        lastError: "event_tap_reenable"
-                    )
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                        guard let self, let eventTap = self.eventTap else { return }
-                        CGEvent.tapEnable(tap: eventTap, enable: true)
-                        self.isRecoveringEventTap = false
-                        self.writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
-                    }
-                    return Unmanaged.passUnretained(event)
-                }
                 CGEvent.tapEnable(tap: eventTap, enable: true)
+                if CGEvent.tapIsEnabled(tap: eventTap) {
+                    consecutiveTimeouts = 0
+                } else {
+                    consecutiveTimeouts += 1
+                    fputs("DockClickToggle: event tap still disabled after re-enable (\(consecutiveTimeouts)).\n", stderr)
+                    if consecutiveTimeouts >= maxConsecutiveTimeouts {
+                        consecutiveTimeouts = 0
+                        recoverEventTap(reason: "event_tap_disabled")
+                    }
+                }
             }
             return Unmanaged.passUnretained(event)
         }
@@ -291,11 +357,22 @@ final class DockClickToggle {
                 return
             }
 
-            self.writeStatus(
-                state: self.eventTap == nil ? "FAIL" : "OK",
-                eventTapCreated: self.eventTap != nil,
-                lastError: self.eventTap == nil ? "event_tap_missing" : nil
-            )
+            guard let tap = self.eventTap else {
+                self.writeStatus(
+                    state: "FAIL",
+                    eventTapCreated: false,
+                    lastError: "event_tap_missing"
+                )
+                self.recoverEventTap(reason: "event_tap_missing")
+                return
+            }
+
+            if !CGEvent.tapIsEnabled(tap: tap) {
+                self.recoverEventTap(reason: "event_tap_watchdog")
+                return
+            }
+
+            self.writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
         }
     }
 
@@ -327,11 +404,13 @@ final class DockClickToggle {
         heartbeatTimer?.invalidate()
         heartbeatTimer = nil
 
-        if let eventTap {
-            CGEvent.tapEnable(tap: eventTap, enable: false)
-            CFMachPortInvalidate(eventTap)
-            self.eventTap = nil
+        for observer in sessionObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            DistributedNotificationCenter.default().removeObserver(observer)
         }
+        sessionObservers.removeAll()
+
+        detachEventTap()
 
         writeStatus(state: "STOPPED", eventTapCreated: false, lastError: nil)
         signalSources.forEach { $0.cancel() }

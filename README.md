@@ -76,18 +76,9 @@ By default, the installer creates:
 - `~/Library/Logs/DockClickToggle/err.log`
 - `~/Library/Logs/DockClickToggle/out.log`
 
-## Why Terminal May Briefly Open At Login
+## Why The Launcher Uses `open -gj`
 
-On some recent macOS versions, a LaunchAgent that directly starts a `CGEventTap` process can fail to receive Input Monitoring permission because the process is spawned in a daemon-like context.
-
-The installed LaunchAgent uses `DockClickToggle.app/Contents/Resources/start-via-terminal.sh`, which asks Terminal to start DockClickToggle in the user's interactive session. This makes the event tap work reliably on systems that otherwise report:
-
-```text
-failed to create event tap
-Grant Input Monitoring permission
-```
-
-Terminal may briefly appear at login. The launcher starts DockClickToggle with `nohup`, waits for the startup shell to exit, and then closes only the Terminal window it created. It does not hide or close Terminal windows you were already using.
+The installed LaunchAgent uses `DockClickToggle.app/Contents/Resources/start-via-open.sh`, which checks `status.json` and launches the app with `/usr/bin/open -gj` when needed. Launching through LaunchServices gives the process the right app context, which is what macOS TCC needs for Accessibility and Input Monitoring trust. An earlier Terminal-based launcher (`start-via-terminal.sh`, still bundled as a fallback) started the raw binary via AppleScript, and on some machines the resulting process did not inherit those grants. `open -gj` also avoids any visible Terminal window at login.
 
 ## Experimental Open Launcher Test
 
@@ -312,7 +303,7 @@ INSTALL_DIR="$HOME/Applications" ./scripts/uninstall.sh --purge
 
 ## Known Limitations
 
-- The current login launcher uses Terminal to start the app in an interactive user session. Terminal may briefly open during login or restart, and the launcher attempts to close only its own startup window.
+- The app recreates its event tap after screen lock / wake; if clicks stop working after lock, check `status.json` for `RECOVERING`/`FAIL` and see Troubleshooting.
 - Dragging the current frontmost app's Dock icon may not behave exactly like the native Dock because DockClickToggle consumes the initial mouse-down event for eligible clicks.
 - Some apps with unusual Accessibility window metadata may not minimize every window exactly like a native Dock action.
 

@@ -14,14 +14,27 @@ elif /usr/bin/security find-identity -v -p codesigning 2>/dev/null |
     /usr/bin/grep -F "\"$default_local_sign_identity\"" >/dev/null; then
     sign_identity="$default_local_sign_identity"
 else
-    sign_identity="-"
+    echo "Local signing identity not found, creating one to keep TCC permissions stable..."
+    if "$repo_dir/scripts/create-local-signing-identity.sh"; then
+        if /usr/bin/security find-identity -v -p codesigning 2>/dev/null |
+            /usr/bin/grep -F "\"$default_local_sign_identity\"" >/dev/null; then
+            sign_identity="$default_local_sign_identity"
+        else
+            echo "Warning: failed to verify created signing identity, falling back to ad-hoc." >&2
+            sign_identity="-"
+        fi
+    else
+        echo "Warning: failed to create local signing identity, falling back to ad-hoc." >&2
+        sign_identity="-"
+    fi
 fi
+export SIGN_IDENTITY="$sign_identity"
 
 app_path="$install_dir/DockClickToggle.app"
 agent_app_path="$app_path/Contents/Library/LoginItems/DockClickToggleAgent.app"
 support_dir="$HOME/Library/Application Support/DockClickToggle"
 log_dir="$HOME/Library/Logs/DockClickToggle"
-start_script="$app_path/Contents/Resources/start-via-terminal.sh"
+start_script="$app_path/Contents/Resources/start-via-open.sh"
 out_log="$log_dir/out.log"
 err_log="$log_dir/err.log"
 

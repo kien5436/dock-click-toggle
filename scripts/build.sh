@@ -86,8 +86,6 @@ mkdir -p \
 /usr/bin/swift "$repo_dir/scripts/render-icon.swift" "$iconset_dir"
 /usr/bin/iconutil -c icns "$iconset_dir" -o "$app_dir/Contents/Resources/AppIcon.icns"
 cp "$app_dir/Contents/Resources/AppIcon.icns" "$agent_dir/Contents/Resources/AppIcon.icns"
-cp "$repo_dir/scripts/start-via-terminal.sh" "$app_dir/Contents/Resources/start-via-terminal.sh"
-chmod +x "$app_dir/Contents/Resources/start-via-terminal.sh"
 cp "$repo_dir/scripts/start-via-open.sh" "$app_dir/Contents/Resources/start-via-open.sh"
 chmod +x "$app_dir/Contents/Resources/start-via-open.sh"
 

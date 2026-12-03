@@ -18,6 +18,25 @@ struct PendingClick {
     let downAt: Date
 }
 
+func distance(_ lhs: CGPoint, _ rhs: CGPoint) -> CGFloat {
+    let dx = lhs.x - rhs.x
+    let dy = lhs.y - rhs.y
+    return sqrt(dx * dx + dy * dy)
+}
+
+func sameFileURL(_ lhs: URL, _ rhs: URL) -> Bool {
+    lhs.standardizedFileURL.resolvingSymlinksInPath().path ==
+        rhs.standardizedFileURL.resolvingSymlinksInPath().path
+}
+
+func shouldMinimize(hasModifierKeys: Bool, dockHit: Bool, isFrontmostMatch: Bool, hasUnminimizedWindow: Bool, cooldownElapsed: Bool) -> Bool {
+    !hasModifierKeys && dockHit && isFrontmostMatch && hasUnminimizedWindow && cooldownElapsed
+}
+
+func needsTapRecovery(tapExists: Bool, tapEnabled: Bool) -> Bool {
+    !tapExists || !tapEnabled
+}
+
 struct StatusPayload: Codable {
     let state: String
     let pid: Int32
@@ -76,15 +95,12 @@ final class StatusStore {
         } catch {
             fputs("DockClickToggle: failed to write status: \(error)\n", stderr)
         }
-
-        try? state.write(toFile: "/tmp/dock-click-toggle.status", atomically: true, encoding: .utf8)
     }
 }
 
 final class DockClickToggle {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var heartbeatTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
     private var sessionObservers: [NSObjectProtocol] = []
     private var pendingClick: PendingClick?
@@ -95,6 +111,7 @@ final class DockClickToggle {
     private var consecutiveTimeouts = 0
     private var isRecoveringEventTap = false
     private var isTearingDown = false
+    private var lastRecoveredAt = Date.distantPast
     private let statusStore = StatusStore()
     private let maxConsecutiveTimeouts = 5
     private let maxClickMovement: CGFloat = 5
@@ -106,23 +123,20 @@ final class DockClickToggle {
         installSignalHandlers()
         writeStatus(state: "STARTING", eventTapCreated: false, lastError: nil)
 
-        guard checkRequiredPermissions() else {
-            Darwin.exit(1)
-        }
-
-        guard createAndAttachEventTap() else {
-            writeStatus(
-                state: "FAIL",
-                eventTapCreated: false,
-                lastError: "event_tap_create_failed"
-            )
-            fputs("DockClickToggle: failed to create event tap after 3 attempts. Grant Input Monitoring permission.\n", stderr)
-            Darwin.exit(1)
+        if let error = checkRequiredPermissions() {
+            if !promptFatalError(error: error) {
+                Darwin.exit(1)
+            }
+        } else if !createAndAttachEventTapWithRetries() {
+            let error = checkRequiredPermissions() ?? "event_tap_create_failed"
+            if !promptFatalError(error: error) {
+                Darwin.exit(1)
+            }
         }
 
         registerSessionObservers()
+        registerActivationProbe()
         writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
-        startHeartbeat()
         fputs("DockClickToggle: running.\n", stderr)
         CFRunLoopRun()
     }
@@ -147,26 +161,32 @@ final class DockClickToggle {
 
     private func createAndAttachEventTap() -> Bool {
         let callback = eventTapCallback()
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: eventTapMask(),
+            callback: callback,
+            userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+        ) else {
+            return false
+        }
+        eventTap = tap
+        consecutiveTimeouts = 0
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        runLoopSource = source
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return true
+    }
+
+    private func createAndAttachEventTapWithRetries() -> Bool {
         for attempt in 0..<3 {
-            guard let tap = CGEvent.tapCreate(
-                tap: .cgSessionEventTap,
-                place: .headInsertEventTap,
-                options: .defaultTap,
-                eventsOfInterest: eventTapMask(),
-                callback: callback,
-                userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
-            ) else {
-                fputs("DockClickToggle: event tap attempt \(attempt + 1) failed, retrying in 2s...\n", stderr)
-                Thread.sleep(forTimeInterval: 2)
-                continue
+            if createAndAttachEventTap() {
+                return true
             }
-            eventTap = tap
-            consecutiveTimeouts = 0
-            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-            runLoopSource = source
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-            CGEvent.tapEnable(tap: tap, enable: true)
-            return true
+            fputs("DockClickToggle: event tap attempt \(attempt + 1) failed, retrying in 2s...\n", stderr)
+            Thread.sleep(forTimeInterval: 2)
         }
         return false
     }
@@ -183,34 +203,104 @@ final class DockClickToggle {
         }
     }
 
-    private func recoverEventTap(reason: String) {
-        if isRecoveringEventTap { return }
-        isRecoveringEventTap = true
-        writeStatus(state: "RECOVERING", eventTapCreated: false, lastError: reason)
-        fputs("DockClickToggle: recovering event tap (\(reason))...\n", stderr)
-        detachEventTap()
+    private func requestRecovery(reason: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.isRecoveringEventTap { return }
+            if Date().timeIntervalSince(self.lastRecoveredAt) < 2 { return }
+            self.isRecoveringEventTap = true
+            self.writeStatus(state: "RECOVERING", eventTapCreated: false, lastError: reason)
+            fputs("DockClickToggle: recovering event tap (\(reason))...\n", stderr)
+            self.detachEventTap()
+            self.attemptRecovery(attempt: 0)
+        }
+    }
+
+    private func attemptRecovery(attempt: Int) {
         if createAndAttachEventTap() {
+            lastRecoveredAt = Date()
             isRecoveringEventTap = false
             consecutiveTimeouts = 0
             writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
-            fputs("DockClickToggle: event tap recovered (\(reason)).\n", stderr)
+            fputs("DockClickToggle: event tap recovered.\n", stderr)
+            return
+        }
+        // One-shot backoff: 1s, 3s, 8s. Timers exist only after a failure.
+        let delays: [TimeInterval] = [1, 3, 8]
+        if attempt < delays.count {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt]) { [weak self] in
+                self?.attemptRecovery(attempt: attempt + 1)
+            }
+            return
+        }
+        isRecoveringEventTap = false
+        let error = checkRequiredPermissions() ?? "event_tap_recreate_failed"
+        if promptFatalError(error: error) {
+            lastRecoveredAt = Date()
+            consecutiveTimeouts = 0
+            writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
         } else {
-            isRecoveringEventTap = false
-            writeStatus(state: "FAIL", eventTapCreated: false, lastError: "event_tap_recreate_failed")
-            fputs("DockClickToggle: event tap recovery failed (\(reason)).\n", stderr)
+            Darwin.exit(1)
+        }
+    }
+
+    private func hasGUISession() -> Bool {
+        CGSessionCopyCurrentDictionary() != nil
+    }
+
+    private func promptFatalError(error: String) -> Bool {
+        writeStatus(state: "ATTENTION", eventTapCreated: false, lastError: error)
+        fputs("DockClickToggle: FATAL: \(error)\n", stderr)
+        guard hasGUISession() else {
+            writeStatus(state: "RETRY", eventTapCreated: false, lastError: error)
+            return false
+        }
+        let missing = missingPermissions()
+        let detail = missing.isEmpty
+            ? "Error: \(error). Check System Settings > Privacy & Security."
+            : "Missing permission(s): \(missing.joined(separator: ", ")). Enable them in System Settings > Privacy & Security, then click Retry."
+        while true {
+            let alert = NSAlert()
+            alert.messageText = "DockClickToggle needs attention"
+            alert.informativeText = detail
+            alert.alertStyle = .critical
+            alert.addButton(withTitle: "Retry")
+            alert.addButton(withTitle: "Quit")
+            // Modal fallback: the dispatch signal source may not run while the
+            // modal loop is up, so poll the termination flag to honor SIGTERM.
+            let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                if self?.isTearingDown == true {
+                    NSApplication.shared.abortModal()
+                }
+            }
+            let response = alert.runModal()
+            timer.invalidate()
+            if isTearingDown {
+                return false
+            }
+            if response == .alertFirstButtonReturn {
+                if checkRequiredPermissions() == nil, createAndAttachEventTap() {
+                    writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
+                    return true
+                }
+                continue
+            } else {
+                writeStatus(state: "FAIL", eventTapCreated: false, lastError: error)
+                return false
+            }
         }
     }
 
     private func registerSessionObservers() {
         let center = NSWorkspace.shared.notificationCenter
-        let names: [NSNotification.Name] = [
+        let wakeNames: [NSNotification.Name] = [
             NSWorkspace.didWakeNotification,
             NSWorkspace.screensDidWakeNotification,
             NSWorkspace.sessionDidBecomeActiveNotification,
         ]
-        for name in names {
+        for name in wakeNames {
             let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                self?.recoverEventTap(reason: "session_wake")
+                self?.requestRecovery(reason: "session_wake")
             }
             sessionObservers.append(observer)
         }
@@ -222,10 +312,25 @@ final class DockClickToggle {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.recoverEventTap(reason: "screen_unlocked")
+                self?.requestRecovery(reason: "screen_unlocked")
             }
             sessionObservers.append(observer)
         }
+    }
+
+    private func registerActivationProbe() {
+        let observer = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            let tap = self.eventTap
+            if needsTapRecovery(tapExists: tap != nil, tapEnabled: tap.map(CGEvent.tapIsEnabled) ?? false) {
+                self.requestRecovery(reason: "activation_probe")
+            }
+        }
+        sessionObservers.append(observer)
     }
 
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -239,7 +344,7 @@ final class DockClickToggle {
                     fputs("DockClickToggle: event tap still disabled after re-enable (\(consecutiveTimeouts)).\n", stderr)
                     if consecutiveTimeouts >= maxConsecutiveTimeouts {
                         consecutiveTimeouts = 0
-                        recoverEventTap(reason: "event_tap_disabled")
+                        requestRecovery(reason: "event_tap_disabled")
                     }
                 }
             }
@@ -265,18 +370,27 @@ final class DockClickToggle {
     private func handleMouseDown(_ event: CGEvent) -> Unmanaged<CGEvent>? {
         pendingClick = nil
 
-        guard !hasModifierKeys(event) else {
-            return Unmanaged.passUnretained(event)
-        }
-
+        let modifiers = hasModifierKeys(event)
         let point = event.location
-        guard let item = dockItem(at: point),
-              let frontmost = NSWorkspace.shared.frontmostApplication,
-              let bundleIdentifier = frontmost.bundleIdentifier,
-              let bundleURL = frontmost.bundleURL,
-              sameFileURL(item.url, bundleURL),
-              hasUnminimizedWindow(bundleIdentifier: bundleIdentifier),
-              Date().timeIntervalSince(lastActionAt) > 0.18 else {
+        let item = dockItem(at: point)
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let bundleIdentifier = frontmost?.bundleIdentifier
+        let bundleURL = frontmost?.bundleURL
+        let isFrontmostMatch: Bool = {
+            guard let item, let bundleURL else { return false }
+            return sameFileURL(item.url, bundleURL)
+        }()
+        let hasWindow = bundleIdentifier.map { hasUnminimizedWindow(bundleIdentifier: $0) } ?? false
+        let cooldownElapsed = Date().timeIntervalSince(lastActionAt) > 0.18
+        guard shouldMinimize(
+            hasModifierKeys: modifiers,
+            dockHit: item != nil,
+            isFrontmostMatch: isFrontmostMatch,
+            hasUnminimizedWindow: hasWindow,
+            cooldownElapsed: cooldownElapsed
+        ),
+              let item,
+              let bundleIdentifier else {
             return Unmanaged.passUnretained(event)
         }
 
@@ -318,67 +432,31 @@ final class DockClickToggle {
         )
     }
 
-    private func checkRequiredPermissions() -> Bool {
-        let accessibilityTrusted = AXIsProcessTrusted()
-        let inputMonitoringGranted = CGPreflightListenEventAccess()
-        guard accessibilityTrusted && inputMonitoringGranted else {
-            var missing: [String] = []
-            if !accessibilityTrusted {
-                missing.append("Accessibility")
-            }
-            if !inputMonitoringGranted {
-                missing.append("Input Monitoring")
-            }
-
-            let lastError = missing
-                .map { $0.lowercased().replacingOccurrences(of: " ", with: "_") + "_not_granted" }
-                .joined(separator: "+")
-
-            writeStatus(state: "FAIL", eventTapCreated: false, lastError: lastError)
-            fputs(
-                "DockClickToggle: missing permission(s): \(missing.joined(separator: ", ")). Enable them in System Settings, or run DockClickToggle --request-permissions manually.\n",
-                stderr
-            )
-            return false
+    private func missingPermissions() -> [String] {
+        var missing: [String] = []
+        if !AXIsProcessTrusted() {
+            missing.append("Accessibility")
         }
-
-        return true
+        if !CGPreflightListenEventAccess() {
+            missing.append("Input Monitoring")
+        }
+        return missing
     }
 
-    private func startHeartbeat() {
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            if self.isRecoveringEventTap {
-                self.writeStatus(
-                    state: "RECOVERING",
-                    eventTapCreated: false,
-                    lastError: "event_tap_reenable"
-                )
-                return
-            }
-
-            guard let tap = self.eventTap else {
-                self.writeStatus(
-                    state: "FAIL",
-                    eventTapCreated: false,
-                    lastError: "event_tap_missing"
-                )
-                self.recoverEventTap(reason: "event_tap_missing")
-                return
-            }
-
-            if !CGEvent.tapIsEnabled(tap: tap) {
-                self.recoverEventTap(reason: "event_tap_watchdog")
-                return
-            }
-
-            self.writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
+    private func checkRequiredPermissions() -> String? {
+        let missing = missingPermissions()
+        guard missing.isEmpty else {
+            return missing
+                .map { $0.lowercased().replacingOccurrences(of: " ", with: "_") + "_not_granted" }
+                .joined(separator: "+")
         }
+        return nil
     }
 
     private func installSignalHandlers() {
         signal(SIGTERM, SIG_IGN)
         signal(SIGINT, SIG_IGN)
+        signal(SIGUSR1, SIG_IGN)
 
         let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         term.setEventHandler { [weak self] in
@@ -392,7 +470,14 @@ final class DockClickToggle {
         }
         interrupt.resume()
 
-        signalSources = [term, interrupt]
+        let usr1 = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+        usr1.setEventHandler { [weak self] in
+            self?.detachEventTap()
+            fputs("DockClickToggle: detached event tap for activation-probe test (SIGUSR1).\n", stderr)
+        }
+        usr1.resume()
+
+        signalSources = [term, interrupt, usr1]
     }
 
     private func teardown() {
@@ -401,8 +486,6 @@ final class DockClickToggle {
         }
 
         isTearingDown = true
-        heartbeatTimer?.invalidate()
-        heartbeatTimer = nil
 
         for observer in sessionObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
@@ -416,6 +499,7 @@ final class DockClickToggle {
         signalSources.forEach { $0.cancel() }
         signalSources.removeAll()
         CFRunLoopStop(CFRunLoopGetMain())
+        Darwin.exit(0)
     }
 
     private func hasModifierKeys(_ event: CGEvent) -> Bool {
@@ -529,17 +613,6 @@ final class DockClickToggle {
     private func appWindows(_ app: NSRunningApplication) -> [AXUIElement]? {
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         return axArray(axApp, kAXWindowsAttribute)
-    }
-
-    private func sameFileURL(_ lhs: URL, _ rhs: URL) -> Bool {
-        lhs.standardizedFileURL.resolvingSymlinksInPath().path ==
-            rhs.standardizedFileURL.resolvingSymlinksInPath().path
-    }
-
-    private func distance(_ lhs: CGPoint, _ rhs: CGPoint) -> CGFloat {
-        let dx = lhs.x - rhs.x
-        let dy = lhs.y - rhs.y
-        return sqrt(dx * dx + dy * dy)
     }
 
     private func axArray(_ element: AXUIElement, _ attribute: String) -> [AXUIElement]? {
@@ -806,7 +879,9 @@ enum LoginItemCommand {
     }
 }
 
-#if DOCK_CLICK_TOGGLE_AGENT
+#if DOCK_CLICK_TOGGLE_TEST
+runUnitTests()
+#elseif DOCK_CLICK_TOGGLE_AGENT
 if CommandLine.arguments.count > 1, LoginItemCommand.runIfRequested() {
     Darwin.exit(0)
 }

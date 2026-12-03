@@ -15,7 +15,13 @@ app_path="${app_path:-$default_app_path}"
 binary_path="$app_path/Contents/MacOS/DockClickToggle"
 agent_app_path="$app_path/Contents/Library/LoginItems/DockClickToggleAgent.app"
 agent_binary_path="$agent_app_path/Contents/MacOS/DockClickToggleAgent"
-launcher_path="$app_path/Contents/Resources/start-via-terminal.sh"
+launcher_path="$app_path/Contents/Resources/start-via-open.sh"
+if [[ -f "$agent_path" ]]; then
+    plist_launcher="$(/usr/bin/plutil -extract ProgramArguments.1 raw -o - "$agent_path" 2>/dev/null || true)"
+    if [[ -n "$plist_launcher" ]]; then
+        launcher_path="$plist_launcher"
+    fi
+fi
 support_dir="$HOME/Library/Application Support/DockClickToggle"
 log_dir="$HOME/Library/Logs/DockClickToggle"
 status_file="$support_dir/status.json"
@@ -100,21 +106,15 @@ if [[ "$output_json" == true ]]; then
     input_monitoring="unknown"
     event_tap="unknown"
     last_error=""
-    status_age="unknown"
     pid_match="unknown"
 
     if [[ -f "$status_file" ]]; then
         state="$(/usr/bin/plutil -extract state raw -o - "$status_file" 2>/dev/null || echo unknown)"
         status_pid="$(/usr/bin/plutil -extract pid raw -o - "$status_file" 2>/dev/null || echo unknown)"
-        updated_unix="$(/usr/bin/plutil -extract lastUpdatedUnix raw -o - "$status_file" 2>/dev/null || echo unknown)"
         accessibility="$(/usr/bin/plutil -extract accessibilityTrusted raw -o - "$status_file" 2>/dev/null || echo unknown)"
         input_monitoring="$(/usr/bin/plutil -extract inputMonitoringGranted raw -o - "$status_file" 2>/dev/null || echo unknown)"
         event_tap="$(/usr/bin/plutil -extract eventTapCreated raw -o - "$status_file" 2>/dev/null || echo unknown)"
         last_error="$(/usr/bin/plutil -extract lastError raw -o - "$status_file" 2>/dev/null || true)"
-
-        if [[ "$updated_unix" == <-> ]]; then
-            status_age="$(( $(/bin/date +%s) - updated_unix ))"
-        fi
 
         if [[ -n "$running_pids" && "$status_pid" != "unknown" ]]; then
             case " $running_pids " in
@@ -137,6 +137,28 @@ if [[ "$output_json" == true ]]; then
     printf '  "launchAgentInstalled": %s,\n' "$(json_bool "$(exists_text "$agent_path")")"
     printf '  "launchAgentLoaded": %s,\n' "$([[ $launch_status -eq 0 ]] && echo true || echo false)"
     printf '  "launchAgentPlistLintOk": %s,\n' "$plist_lint_ok"
+    if [[ -f "$agent_path" ]]; then
+        printf '  "launchAgentProgramArguments": %s,\n' "$(/usr/bin/plutil -extract ProgramArguments json -o - "$agent_path" 2>/dev/null || printf 'null')"
+        keepalive_json="$(/usr/bin/plutil -extract KeepAlive json -o - "$agent_path" 2>/dev/null || /usr/bin/plutil -extract KeepAlive raw -o - "$agent_path" 2>/dev/null || echo null)"
+        printf '  "launchAgentKeepAlive": %s,\n' "$keepalive_json"
+        start_interval="$(/usr/bin/plutil -extract StartInterval raw -o - "$agent_path" 2>/dev/null || echo none)"
+        if [[ "$start_interval" == <-> ]]; then
+            printf '  "launchAgentStartInterval": %s,\n' "$start_interval"
+        else
+            printf '  "launchAgentStartInterval": null,\n'
+        fi
+        throttle_interval="$(/usr/bin/plutil -extract ThrottleInterval raw -o - "$agent_path" 2>/dev/null || echo none)"
+        if [[ "$throttle_interval" == <-> ]]; then
+            printf '  "launchAgentThrottleInterval": %s,\n' "$throttle_interval"
+        else
+            printf '  "launchAgentThrottleInterval": null,\n'
+        fi
+    else
+        printf '  "launchAgentProgramArguments": null,\n'
+        printf '  "launchAgentKeepAlive": null,\n'
+        printf '  "launchAgentStartInterval": null,\n'
+        printf '  "launchAgentThrottleInterval": null,\n'
+    fi
     printf '  "processRunning": %s,\n' "$([[ -n "$running_pids" ]] && echo true || echo false)"
     printf '  "runningPids": ['
     first_pid=true
@@ -151,7 +173,6 @@ if [[ "$output_json" == true ]]; then
     printf '],\n'
     printf '  "status": '; json_string_or_null "$state"; printf ',\n'
     printf '  "statusPid": '; json_number_or_null "$status_pid"; printf ',\n'
-    printf '  "statusAgeSeconds": '; json_number_or_null "$status_age"; printf ',\n'
     printf '  "pidMatch": %s,\n' "$(json_bool "$pid_match")"
     printf '  "accessibilityTrusted": %s,\n' "$(json_bool "$accessibility")"
     printf '  "inputMonitoringGranted": %s,\n' "$(json_bool "$input_monitoring")"
@@ -187,6 +208,10 @@ if [[ -f "$agent_path" ]]; then
     lint_status=$?
     print_kv "Plist lint" "$lint_output"
     print_kv "Plist lint exit" "$lint_status"
+    print_kv "Launcher program" "$(/usr/bin/plutil -extract ProgramArguments.1 raw -o - "$agent_path" 2>/dev/null || echo unknown)"
+    print_kv "KeepAlive policy" "$(/usr/bin/plutil -extract KeepAlive json -o - "$agent_path" 2>/dev/null || /usr/bin/plutil -extract KeepAlive raw -o - "$agent_path" 2>/dev/null || echo unknown)"
+    print_kv "StartInterval" "$(/usr/bin/plutil -extract StartInterval raw -o - "$agent_path" 2>/dev/null || echo none)"
+    print_kv "ThrottleInterval" "$(/usr/bin/plutil -extract ThrottleInterval raw -o - "$agent_path" 2>/dev/null || echo none)"
 else
     print_kv "Plist lint" "skipped"
 fi
@@ -227,9 +252,9 @@ if [[ -f "$status_file" ]]; then
     print_kv "Status pid" "$status_pid"
     print_kv "Updated at" "$updated_at"
     if [[ "$updated_unix" == <-> ]]; then
-        print_kv "Status age seconds" "$((now - updated_unix))"
+        print_kv "Last status write age" "$((now - updated_unix))s (diagnostic only, never a failure signal)"
     else
-        print_kv "Status age seconds" "unknown"
+        print_kv "Last status write age" "unknown"
     fi
     print_kv "Accessibility trusted" "$accessibility"
     print_kv "Input monitoring" "$input_monitoring"

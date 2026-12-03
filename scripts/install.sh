@@ -43,7 +43,7 @@ err_log="$log_dir/err.log"
 /bin/launchctl bootout "gui/$uid/$agent_label" 2>/dev/null || true
 /usr/bin/pkill -x DockClickToggle 2>/dev/null || true
 /usr/bin/pkill -x DockClickToggleAgent 2>/dev/null || true
-rm -f "$support_dir/status.json" /tmp/dock-click-toggle.status /tmp/dock-click-toggle.out.log /tmp/dock-click-toggle.err.log
+rm -f "$support_dir/status.json" /tmp/dock-click-toggle.out.log /tmp/dock-click-toggle.err.log
 
 mkdir -p "$install_dir" "$HOME/Library/LaunchAgents" "$support_dir" "$log_dir"
 rm -rf "$app_path"

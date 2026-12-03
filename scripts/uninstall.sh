@@ -16,7 +16,7 @@ rm -rf "$app_path"
 
 if [[ "${1:-}" == "--purge" ]]; then
     rm -rf "$support_dir" "$log_dir"
-    rm -f /tmp/dock-click-toggle.status /tmp/dock-click-toggle.out.log /tmp/dock-click-toggle.err.log
+    rm -f /tmp/dock-click-toggle.out.log /tmp/dock-click-toggle.err.log
 fi
 
 echo "Uninstalled DockClickToggle."

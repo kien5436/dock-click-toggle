@@ -96,30 +96,17 @@ pid_is_running() {
     [[ " $pids " == *" $pid "* ]]
 }
 
-status_age_seconds() {
-    local updated_unix="$1"
-    if [[ "$updated_unix" == <-> ]]; then
-        printf '%s' "$(( $(/bin/date +%s) - updated_unix ))"
-    else
-        printf 'unknown'
-    fi
-}
-
 is_status_ok() {
     [[ -f "$status_file" ]] || return 1
 
-    local state event_tap status_pid updated_unix age
+    local state event_tap status_pid
     state="$(plist_value state || echo unknown)"
     event_tap="$(plist_value eventTapCreated || echo unknown)"
     status_pid="$(plist_value pid || echo unknown)"
-    updated_unix="$(plist_value lastUpdatedUnix || echo unknown)"
-    age="$(status_age_seconds "$updated_unix")"
 
     [[ "$state" == "OK" ]] || return 1
     [[ "$event_tap" == "true" ]] || return 1
     [[ "$status_pid" == <-> ]] || return 1
-    [[ "$age" == <-> ]] || return 1
-    [[ "$age" -le 120 ]] || return 1
     pid_is_running "$status_pid"
 }
 

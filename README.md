@@ -60,7 +60,7 @@ To check the current permission state without opening prompts:
 /Applications/DockClickToggle.app/Contents/MacOS/DockClickToggle --permission-status
 ```
 
-On a clean Mac, the first launch reports `FAIL` until those permissions are granted. After enabling permissions, restart the LaunchAgent:
+On a clean Mac, the first launch shows a native permission alert naming the missing permissions. Click Retry after granting them, or Quit to stop. After enabling permissions, restart the LaunchAgent if needed:
 
 ```bash
 launchctl kickstart -k gui/$(id -u)/local.dock-click-toggle
@@ -75,36 +75,6 @@ By default, the installer creates:
 - `~/Library/Application Support/DockClickToggle/status.json`
 - `~/Library/Logs/DockClickToggle/err.log`
 - `~/Library/Logs/DockClickToggle/out.log`
-
-## Why The Launcher Uses `open -gj`
-
-The installed LaunchAgent uses `DockClickToggle.app/Contents/Resources/start-via-open.sh`, which checks `status.json` and launches the app with `/usr/bin/open -gj` when needed. Launching through LaunchServices gives the process the right app context, which is what macOS TCC needs for Accessibility and Input Monitoring trust. An earlier Terminal-based launcher (`start-via-terminal.sh`, still bundled as a fallback) started the raw binary via AppleScript, and on some machines the resulting process did not inherit those grants. `open -gj` also avoids any visible Terminal window at login.
-
-## Experimental Open Launcher Test
-
-There is an experimental test script for checking whether `open -gj DockClickToggle.app` can replace the Terminal launcher on a given Mac:
-
-```bash
-./scripts/test-open-launcher.sh
-```
-
-The script temporarily disables the normal LaunchAgent, creates a separate `local.dock-click-toggle.open-test` LaunchAgent, waits for `status.json` to report `OK`, then restores the normal Terminal-based launcher.
-
-For a real Dock click check, run:
-
-```bash
-./scripts/test-open-launcher.sh --manual
-```
-
-For recovery testing through the experimental LaunchAgent's `StartInterval`:
-
-```bash
-./scripts/test-open-launcher.sh --restart-test
-```
-
-This script is intentionally only a test harness. The default installed launcher still uses Terminal until `open -gj` is proven reliable across more macOS setups.
-
-If the test reports `accessibilityTrusted: false`, `inputMonitoringGranted: false`, or `event_tap_create_failed`, keep the Terminal launcher. That means the `open -gj` LaunchAgent path did not inherit the permission context needed for the event tap.
 
 ## Experimental SMAppService Login Item Test
 
@@ -124,7 +94,7 @@ Use the wrapper script for safer testing:
 
 Default mode prepares a real log out / log in test:
 
-- disables the normal Terminal-based LaunchAgent
+- disables the normal LaunchAgent
 - renames `~/Library/LaunchAgents/local.dock-click-toggle.plist` to `~/Library/LaunchAgents/local.dock-click-toggle.plist.disabled`
 - stops the current DockClickToggle process
 - registers the app as an `SMAppService.mainApp` login item
@@ -138,20 +108,20 @@ After running the script, log out / log in and then run:
 ./scripts/diagnose.sh --json
 ```
 
-If the login test fails, or if you want to return to the normal Terminal-based launcher:
+If the login test fails, or if you want to return to the normal launcher:
 
 ```bash
 ./scripts/test-smappservice-login-item.sh --restore
 ```
 
-This is intentionally experimental. On the current test machine, `SMAppService.mainApp` successfully registers as a login item, but the real log out / log in test still starts DockClickToggle without Accessibility and Input Monitoring trust. This remained true after switching from ad-hoc signing to the local stable signing identity. The result is `event_tap_create_failed`, so `SMAppService.mainApp` should not replace the Terminal launcher yet.
+This is intentionally experimental. On the current test machine, `SMAppService.mainApp` successfully registers as a login item, but the real log out / log in test still starts DockClickToggle without Accessibility and Input Monitoring trust. This remained true after switching from ad-hoc signing to the local stable signing identity. The result is `event_tap_create_failed`, so `SMAppService.mainApp` should not replace the installed LaunchAgent yet.
 
 Notes:
 
 - `loginItemStatus=enabled` means macOS accepted the app as a login item.
 - `loginItemStatus=notRegistered` or `loginItemStatus=notFound` means there is no active `SMAppService` registration.
 - The same-session open probe is intentionally ignored; the real proof is the log out / log in test.
-- If the real login test reports `accessibilityTrusted: false`, `inputMonitoringGranted: false`, and `event_tap_create_failed`, restore the Terminal launcher. The next practical experiment is a dedicated LoginItem helper app, with Developer ID signing reserved for formal distribution testing.
+- If the real login test reports `accessibilityTrusted: false`, `inputMonitoringGranted: false`, and `event_tap_create_failed`, restore the normal launcher. The next practical experiment is a dedicated LoginItem helper app, with Developer ID signing reserved for formal distribution testing.
 
 ## Experimental LoginItem Agent Test
 
@@ -176,7 +146,7 @@ Use the wrapper script for the real log out / log in test:
 ./scripts/test-agent-login-item.sh
 ```
 
-The script disables the normal Terminal-based LaunchAgent, registers `DockClickToggleAgent.app`, verifies `agentLoginItemStatus=enabled`, and stops there. It intentionally does not run a same-session probe. After logging out and back in, run:
+The script disables the normal LaunchAgent, registers `DockClickToggleAgent.app`, verifies `agentLoginItemStatus=enabled`, and stops there. It intentionally does not run a same-session probe. After logging out and back in, run:
 
 ```bash
 ./scripts/diagnose.sh --json
@@ -195,7 +165,7 @@ Because the helper has its own bundle id, macOS may require separate permissions
 /Applications/DockClickToggle.app/Contents/Library/LoginItems/DockClickToggleAgent.app/Contents/MacOS/DockClickToggleAgent --request-permissions
 ```
 
-On the current test machine, the real log out / log in test launched the helper, but it still wrote `accessibilityTrusted: false`, `inputMonitoringGranted: false`, and `eventTapCreated: false`, then exited. Running the helper binary manually from Terminal can report `true` permissions, but that is not proof that the login item receives the same privacy context. The Terminal-based launcher remains the default.
+On the current test machine, the real log out / log in test launched the helper, but it still wrote `accessibilityTrusted: false`, `inputMonitoringGranted: false`, and `eventTapCreated: false`, then exited. Running the helper binary manually from Terminal can report `true` permissions, but that is not proof that the login item receives the same privacy context. The installed LaunchAgent remains the default.
 
 ## Check Status
 
@@ -208,30 +178,38 @@ launchctl print gui/$(id -u)/local.dock-click-toggle | grep -E 'state =|runs =|l
 Healthy status:
 
 - `status.json` has `"state" : "OK"`
-- A `DockClickToggle` or `DockClickToggleAgent` process is running
-- LaunchAgent shows `run interval = 60 seconds`
+- A `DockClickToggle` or `DockClickToggleAgent` process is running, `eventTapCreated` is `true`, and the `pid` matches
+- The LaunchAgent job is `state = running` while the app lives (the launcher blocks in `open -W`); it only exits when the app exits
 
-The LaunchAgent itself can be `state = not running`; it only checks and starts the utility.
-
-The status file also reports whether Accessibility, Input Monitoring, and the event tap are active.
+The status file also reports whether Accessibility, Input Monitoring, and the event tap are active. It is written only on state transitions, so an unchanged file while idle is healthy.
 
 Possible status states:
 
-- `STARTING`: the app is launching and checking permissions without prompting.
+- `STARTING`: the app is launching.
 - `OK`: the event tap is active.
-- `RECOVERING`: the event tap was disabled and is being re-enabled.
-- `FAIL`: startup or event tap creation failed.
+- `RECOVERING`: the app is re-creating the event tap.
+- `ATTENTION`: a fatal alert is on screen (for example missing permissions).
+- `RETRY`: startup or recovery failed with no GUI session; launchd retries.
+- `FAIL`: the user chose Quit after a fatal report; the job stays down.
 - `STOPPED`: the app received a termination signal and shut down cleanly.
 
-DockClickToggle refreshes this file every 30 seconds. The launcher treats an `OK` status as stale if it is older than 120 seconds or if the recorded `pid` does not match the running process.
+## Error Reporting
+
+A fatal condition (missing permissions, or an event tap that cannot be re-created) is never silent: the app records `ATTENTION` in `status.json`, writes to `err.log`, and shows a native alert naming the missing permissions. Click Retry to re-check permissions and re-create the tap in place, or Quit to stop (the job stays down). With no GUI session the app records `RETRY` instead so launchd retries. To restart after fixing permissions, `kickstart` the job (see Manual Restart).
 
 ## Manual Restart
+
+`kickstart -k` restarts the job immediately:
 
 ```bash
 launchctl kickstart -k gui/$(id -u)/local.dock-click-toggle
 sleep 10
 cat "$HOME/Library/Application Support/DockClickToggle/status.json"
 ```
+
+- `launchctl bootout gui/$(id -u)/local.dock-click-toggle` stops the job and the app.
+- `pkill DockClickToggle` is a clean stop: the app writes `STOPPED` and the job stays down (no respawn).
+- `kill -9` simulates a crash: the launcher exits 1 and launchd restarts the app (immediately after a long run, at most 60 s after a quick crash).
 
 ## Build Only
 
@@ -303,7 +281,7 @@ INSTALL_DIR="$HOME/Applications" ./scripts/uninstall.sh --purge
 
 ## Known Limitations
 
-- The app recreates its event tap after screen lock / wake; if clicks stop working after lock, check `status.json` for `RECOVERING`/`FAIL` and see Troubleshooting.
+- The app re-creates its event tap on wake, unlock, and app activation without polling; if clicks stop working, check `status.json` (`ATTENTION` means a fatal alert is up, `RETRY` means launchd will retry) and see Troubleshooting.
 - Dragging the current frontmost app's Dock icon may not behave exactly like the native Dock because DockClickToggle consumes the initial mouse-down event for eligible clicks.
 - Some apps with unusual Accessibility window metadata may not minimize every window exactly like a native Dock action.
 
@@ -333,7 +311,7 @@ Read the error log:
 tail -80 "$HOME/Library/Logs/DockClickToggle/err.log"
 ```
 
-If permissions look enabled but status is still `FAIL`, toggle DockClickToggle off and back on in:
+Permission failures surface as `ATTENTION` (alert on screen) or `RETRY` (no GUI session), not `FAIL`. If permissions look enabled but the alert keeps returning, toggle DockClickToggle off and back on in:
 
 - System Settings > Privacy & Security > Accessibility
 - System Settings > Privacy & Security > Input Monitoring
@@ -343,7 +321,3 @@ Then restart:
 ```bash
 launchctl kickstart -k gui/$(id -u)/local.dock-click-toggle
 ```
-
-## Manual Testing
-
-Most DockClickToggle behavior depends on macOS Dock and Accessibility behavior, so manual testing matters more than unit tests for the core event tap path. See [docs/manual-test-matrix.md](docs/manual-test-matrix.md).

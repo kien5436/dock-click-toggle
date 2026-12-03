@@ -29,7 +29,10 @@ jobs:
       - name: Check required bundle files
         run: |
           test -x .build/DockClickToggle.app/Contents/MacOS/DockClickToggle
-          test -x .build/DockClickToggle.app/Contents/Resources/start-via-terminal.sh
+          test -x .build/DockClickToggle.app/Contents/Resources/start-via-open.sh
           test -f .build/DockClickToggle.app/Contents/Resources/AppIcon.icns
           test -x .build/DockClickToggle.app/Contents/Library/LoginItems/DockClickToggleAgent.app/Contents/MacOS/DockClickToggleAgent
           test -f .build/DockClickToggle.app/Contents/Library/LoginItems/DockClickToggleAgent.app/Contents/Info.plist
+
+      - name: Run test suite
+        run: ./scripts/test.sh

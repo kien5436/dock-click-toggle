@@ -13,7 +13,6 @@ struct DockItem {
 
 struct PendingClick {
     let bundleIdentifier: String
-    let appName: String
     let downPoint: CGPoint
     let downAt: Date
 }
@@ -35,6 +34,12 @@ func shouldMinimize(hasModifierKeys: Bool, dockHit: Bool, isFrontmostMatch: Bool
 
 func needsTapRecovery(tapExists: Bool, tapEnabled: Bool) -> Bool {
     !tapExists || !tapEnabled
+}
+
+// Single source of truth for the reported version is the bundle's
+// Info.plist. Outside an app bundle (unit tests) this falls back to "unknown".
+func appVersion() -> String {
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
 }
 
 // Finder lists its desktop as an AXScrollArea in AXWindows; only AXWindow elements are real windows.
@@ -83,7 +88,7 @@ final class StatusStore {
         let payload = StatusPayload(
             state: state,
             pid: getpid(),
-            version: "1.0",
+            version: appVersion(),
             accessibilityTrusted: accessibilityTrusted,
             inputMonitoringGranted: inputMonitoringGranted,
             eventTapCreated: eventTapCreated,
@@ -394,14 +399,12 @@ final class DockClickToggle {
             hasUnminimizedWindow: hasWindow,
             cooldownElapsed: cooldownElapsed
         ),
-              let item,
               let bundleIdentifier else {
             return Unmanaged.passUnretained(event)
         }
 
         pendingClick = PendingClick(
             bundleIdentifier: bundleIdentifier,
-            appName: item.title,
             downPoint: point,
             downAt: Date()
         )
@@ -541,9 +544,9 @@ final class DockClickToggle {
         let items = collectDockItems(from: dockAX)
 
         return items.compactMap { element in
-            guard axString(element, kAXSubroleAttribute) == kAXApplicationDockItemSubrole as String,
-                  let title = axString(element, kAXTitleAttribute),
-                  let url = axURL(element, "AXURL"),
+            guard axValue(element, kAXSubroleAttribute) as String? == kAXApplicationDockItemSubrole as String,
+                  let title: String = axValue(element, kAXTitleAttribute),
+                  let url: URL = axValue(element, "AXURL"),
                   let frame = axFrame(element) else {
                 return nil
             }
@@ -560,7 +563,7 @@ final class DockClickToggle {
             let element = queue[index]
             index += 1
 
-            if axString(element, kAXSubroleAttribute) == kAXApplicationDockItemSubrole as String {
+            if axValue(element, kAXSubroleAttribute) as String? == kAXApplicationDockItemSubrole as String {
                 result.append(element)
                 continue
             }
@@ -573,33 +576,36 @@ final class DockClickToggle {
         return result
     }
 
-    private func hasUnminimizedWindow(bundleIdentifier: String) -> Bool {
-        guard let app = runningApplication(bundleIdentifier: bundleIdentifier),
-              !app.isHidden,
-              let windows = appWindows(app) else {
-            return false
+    private func unminimizedWindows(of app: NSRunningApplication) -> [AXUIElement] {
+        guard let windows = appWindows(app) else {
+            return []
         }
 
-        return windows.contains { window in
+        return windows.filter { window in
             countsAsUnminimizedWindow(
-                role: axString(window, kAXRoleAttribute),
-                minimized: axBool(window, kAXMinimizedAttribute)
+                role: axValue(window, kAXRoleAttribute) as String?,
+                minimized: axValue(window, kAXMinimizedAttribute) as Bool?
             )
         }
     }
 
-    private func minimizeWindows(bundleIdentifier: String) {
+    private func hasUnminimizedWindow(bundleIdentifier: String) -> Bool {
         guard let app = runningApplication(bundleIdentifier: bundleIdentifier),
-              let windows = appWindows(app) else {
+              !app.isHidden else {
+            return false
+        }
+
+        return !unminimizedWindows(of: app).isEmpty
+    }
+
+    private func minimizeWindows(bundleIdentifier: String) {
+        guard let app = runningApplication(bundleIdentifier: bundleIdentifier) else {
             return
         }
 
         var minimized = 0
         var failed = 0
-        for window in windows where countsAsUnminimizedWindow(
-            role: axString(window, kAXRoleAttribute),
-            minimized: axBool(window, kAXMinimizedAttribute)
-        ) {
+        for window in unminimizedWindows(of: app) {
             let result = AXUIElementSetAttributeValue(
                 window,
                 kAXMinimizedAttribute as CFString,
@@ -651,28 +657,12 @@ final class DockClickToggle {
         )
     }
 
-    private func axString(_ element: AXUIElement, _ attribute: String) -> String? {
+    private func axValue<T>(_ element: AXUIElement, _ attribute: String) -> T? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
             return nil
         }
-        return value as? String
-    }
-
-    private func axBool(_ element: AXUIElement, _ attribute: String) -> Bool? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
-            return nil
-        }
-        return value as? Bool
-    }
-
-    private func axURL(_ element: AXUIElement, _ attribute: String) -> URL? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
-            return nil
-        }
-        return value as? URL
+        return value as? T
     }
 
     private func axFrame(_ element: AXUIElement) -> CGRect? {
@@ -715,15 +705,6 @@ enum LoginItemCommand {
         case "--login-item-status":
             printStatus()
             return true
-        case "--register-agent-login-item":
-            registerAgent()
-            return true
-        case "--unregister-agent-login-item":
-            unregisterAgent()
-            return true
-        case "--agent-login-item-status":
-            printAgentStatus()
-            return true
         case "--open-login-items-settings":
             openSystemSettings()
             return true
@@ -744,18 +725,12 @@ enum LoginItemCommand {
             Darwin.exit(2)
         }
 
-        do {
+        mutateLoginItem(verb: "register") {
             if SMAppService.mainApp.status == .enabled {
-                print("loginItemStatus=\(statusString(SMAppService.mainApp.status))")
                 return
             }
 
             try SMAppService.mainApp.register()
-            print("loginItemStatus=\(statusString(SMAppService.mainApp.status))")
-        } catch {
-            fputs("DockClickToggle: failed to register login item: \(error)\n", stderr)
-            print("loginItemStatus=\(statusString(SMAppService.mainApp.status))")
-            Darwin.exit(1)
         }
     }
 
@@ -765,17 +740,23 @@ enum LoginItemCommand {
             Darwin.exit(2)
         }
 
-        do {
+        mutateLoginItem(verb: "unregister") {
             let status = SMAppService.mainApp.status
             if status == .notRegistered || status == .notFound {
-                print("loginItemStatus=\(statusString(SMAppService.mainApp.status))")
                 return
             }
 
             try SMAppService.mainApp.unregister()
+        }
+    }
+
+    @available(macOS 13.0, *)
+    private static func mutateLoginItem(verb: String, _ mutation: () throws -> Void) {
+        do {
+            try mutation()
             print("loginItemStatus=\(statusString(SMAppService.mainApp.status))")
         } catch {
-            fputs("DockClickToggle: failed to unregister login item: \(error)\n", stderr)
+            fputs("DockClickToggle: failed to \(verb) login item: \(error)\n", stderr)
             print("loginItemStatus=\(statusString(SMAppService.mainApp.status))")
             Darwin.exit(1)
         }
@@ -788,61 +769,6 @@ enum LoginItemCommand {
         }
 
         print("loginItemStatus=\(statusString(SMAppService.mainApp.status))")
-    }
-
-    private static func registerAgent() {
-        guard #available(macOS 13.0, *) else {
-            fputs("DockClickToggle: SMAppService requires macOS 13 or later.\n", stderr)
-            Darwin.exit(2)
-        }
-
-        let service = SMAppService.loginItem(identifier: "local.dock-click-toggle.agent")
-        do {
-            if service.status == .enabled {
-                print("agentLoginItemStatus=\(statusString(service.status))")
-                return
-            }
-
-            try service.register()
-            print("agentLoginItemStatus=\(statusString(service.status))")
-        } catch {
-            fputs("DockClickToggle: failed to register agent login item: \(error)\n", stderr)
-            print("agentLoginItemStatus=\(statusString(service.status))")
-            Darwin.exit(1)
-        }
-    }
-
-    private static func unregisterAgent() {
-        guard #available(macOS 13.0, *) else {
-            fputs("DockClickToggle: SMAppService requires macOS 13 or later.\n", stderr)
-            Darwin.exit(2)
-        }
-
-        let service = SMAppService.loginItem(identifier: "local.dock-click-toggle.agent")
-        do {
-            let status = service.status
-            if status == .notRegistered || status == .notFound {
-                print("agentLoginItemStatus=\(statusString(service.status))")
-                return
-            }
-
-            try service.unregister()
-            print("agentLoginItemStatus=\(statusString(service.status))")
-        } catch {
-            fputs("DockClickToggle: failed to unregister agent login item: \(error)\n", stderr)
-            print("agentLoginItemStatus=\(statusString(service.status))")
-            Darwin.exit(1)
-        }
-    }
-
-    private static func printAgentStatus() {
-        guard #available(macOS 13.0, *) else {
-            print("agentLoginItemStatus=unavailable")
-            return
-        }
-
-        let service = SMAppService.loginItem(identifier: "local.dock-click-toggle.agent")
-        print("agentLoginItemStatus=\(statusString(service.status))")
     }
 
     private static func openSystemSettings() {
@@ -892,14 +818,6 @@ enum LoginItemCommand {
 
 #if DOCK_CLICK_TOGGLE_TEST
 runUnitTests()
-#elseif DOCK_CLICK_TOGGLE_AGENT
-if CommandLine.arguments.count > 1, LoginItemCommand.runIfRequested() {
-    Darwin.exit(0)
-}
-
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
-DockClickToggle().start()
 #else
 if LoginItemCommand.runIfRequested() {
     Darwin.exit(0)

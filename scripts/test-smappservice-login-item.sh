@@ -22,7 +22,7 @@ Prepares a real SMAppService.mainApp login test. The same-session open probe
 is intentionally not used as a pass/fail gate.
 
 Default behavior:
-  1. Disable and rename the normal Terminal-based LaunchAgent plist.
+  1. Disable and rename the normal LaunchAgent plist.
   2. Stop any currently running DockClickToggle process.
   3. Register DockClickToggle.app as an SMAppService.mainApp login item.
   4. Verify loginItemStatus=enabled.
@@ -31,7 +31,7 @@ Default behavior:
 Options:
   --prepare-login-test  Same as the default behavior.
   --restore             Unregister the SMAppService login item and restore the
-                        normal Terminal-based LaunchAgent.
+                        normal LaunchAgent.
   --status              Print the current SMAppService main-app login status.
   --help                Show this help.
 
@@ -135,7 +135,7 @@ unregister_login_item() {
 }
 
 disable_terminal_launcher() {
-    log "Disabling normal Terminal-based LaunchAgent"
+    log "Disabling normal LaunchAgent"
     /bin/launchctl bootout "gui/$uid/$agent_label" 2>/dev/null || true
     /bin/launchctl bootout "gui/$uid" "$agent_path" 2>/dev/null || true
 
@@ -154,7 +154,7 @@ disable_terminal_launcher() {
 }
 
 restore_terminal_launcher() {
-    log "Restoring normal Terminal-based LaunchAgent"
+    log "Restoring normal LaunchAgent"
     /bin/launchctl bootout "gui/$uid/$agent_label" 2>/dev/null || true
     /bin/launchctl bootout "gui/$uid" "$agent_path" 2>/dev/null || true
 
@@ -219,7 +219,7 @@ SMAppService register: success
 login item status: enabled
 same-session probe: skipped
 
-The normal Terminal LaunchAgent has been disabled by moving:
+The normal LaunchAgent has been disabled by moving:
 
   $agent_path
 
@@ -241,7 +241,7 @@ Expected success:
 - "accessibilityTrusted": true
 - "inputMonitoringGranted": true
 
-If the login test fails, restore the normal Terminal-based launcher:
+If the login test fails, restore the normal launcher:
 
    cd "$repo_dir"
    ./scripts/test-smappservice-login-item.sh --restore

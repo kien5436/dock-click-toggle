@@ -121,51 +121,7 @@ Notes:
 - `loginItemStatus=enabled` means macOS accepted the app as a login item.
 - `loginItemStatus=notRegistered` or `loginItemStatus=notFound` means there is no active `SMAppService` registration.
 - The same-session open probe is intentionally ignored; the real proof is the log out / log in test.
-- If the real login test reports `accessibilityTrusted: false`, `inputMonitoringGranted: false`, and `event_tap_create_failed`, restore the normal launcher. The next practical experiment is a dedicated LoginItem helper app, with Developer ID signing reserved for formal distribution testing.
-
-## Experimental LoginItem Agent Test
-
-The app bundle also contains a dedicated helper login item:
-
-```text
-/Applications/DockClickToggle.app
-└── Contents/Library/LoginItems/DockClickToggleAgent.app
-```
-
-The main app can register and inspect that helper with:
-
-```bash
-/Applications/DockClickToggle.app/Contents/MacOS/DockClickToggle --agent-login-item-status
-/Applications/DockClickToggle.app/Contents/MacOS/DockClickToggle --register-agent-login-item
-/Applications/DockClickToggle.app/Contents/MacOS/DockClickToggle --unregister-agent-login-item
-```
-
-Use the wrapper script for the real log out / log in test:
-
-```bash
-./scripts/test-agent-login-item.sh
-```
-
-The script disables the normal LaunchAgent, registers `DockClickToggleAgent.app`, verifies `agentLoginItemStatus=enabled`, and stops there. It intentionally does not run a same-session probe. After logging out and back in, run:
-
-```bash
-./scripts/diagnose.sh --json
-```
-
-If the test fails or you want to return to the stable launcher:
-
-```bash
-./scripts/test-agent-login-item.sh --restore
-```
-
-Because the helper has its own bundle id, macOS may require separate permissions for `Dock Click Toggle Agent`. Check or request the helper-specific permission state with:
-
-```bash
-/Applications/DockClickToggle.app/Contents/Library/LoginItems/DockClickToggleAgent.app/Contents/MacOS/DockClickToggleAgent --permission-status
-/Applications/DockClickToggle.app/Contents/Library/LoginItems/DockClickToggleAgent.app/Contents/MacOS/DockClickToggleAgent --request-permissions
-```
-
-On the current test machine, the real log out / log in test launched the helper, but it still wrote `accessibilityTrusted: false`, `inputMonitoringGranted: false`, and `eventTapCreated: false`, then exited. Running the helper binary manually from Terminal can report `true` permissions, but that is not proof that the login item receives the same privacy context. The installed LaunchAgent remains the default.
+- If the real login test reports `accessibilityTrusted: false`, `inputMonitoringGranted: false`, and `event_tap_create_failed`, restore the normal launcher.
 
 ## Check Status
 
@@ -178,7 +134,7 @@ launchctl print gui/$(id -u)/local.dock-click-toggle | grep -E 'state =|runs =|l
 Healthy status:
 
 - `status.json` has `"state" : "OK"`
-- A `DockClickToggle` or `DockClickToggleAgent` process is running, `eventTapCreated` is `true`, and the `pid` matches
+- A `DockClickToggle` process is running, `eventTapCreated` is `true`, and the `pid` matches
 - The LaunchAgent job is `state = running` while the app lives (the launcher blocks in `open -W`); it only exits when the app exits
 
 The status file also reports whether Accessibility, Input Monitoring, and the event tap are active. It is written only on state transitions, so an unchanged file while idle is healthy.
@@ -221,12 +177,6 @@ The built app is written to:
 
 ```text
 .build/DockClickToggle.app
-```
-
-The build also embeds the experimental helper at:
-
-```text
-.build/DockClickToggle.app/Contents/Library/LoginItems/DockClickToggleAgent.app
 ```
 
 ## Local Stable Signing

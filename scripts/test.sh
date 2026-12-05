@@ -161,7 +161,7 @@ if state == "__IGNORE_TERM__" {
 if state == "__DELETE__" {
     try? FileManager.default.removeItem(atPath: statusPath)
 } else {
-    let payload = "{\"state\": \"\(state)\", \"pid\": \(getpid()), \"version\": \"1.0\", \"accessibilityTrusted\": true, \"inputMonitoringGranted\": true, \"eventTapCreated\": true, \"lastStartedAt\": \"x\", \"lastUpdatedAt\": \"x\", \"lastUpdatedUnix\": 0, \"lastError\": null}"
+    let payload = "{\"state\": \"\(state)\", \"pid\": \(getpid()), \"version\": \"1.1.0\", \"accessibilityTrusted\": true, \"inputMonitoringGranted\": true, \"eventTapCreated\": true, \"lastStartedAt\": \"x\", \"lastUpdatedAt\": \"x\", \"lastUpdatedUnix\": 0, \"lastError\": null}"
     try! payload.write(toFile: statusPath, atomically: true, encoding: .utf8)
 }
 // Stay alive briefly so the test can prove open -W blocks.
@@ -276,7 +276,7 @@ check_diagnose_fixture() {
     cp "$repo_dir/packaging/local.dock-click-toggle.plist.template" "$sandbox/plist.plist"
     /usr/libexec/PlistBuddy -c "Set :ProgramArguments:1 $app/Contents/Resources/start-via-open.sh" "$sandbox/plist.plist"
     status_json="$sandbox/home/Library/Application Support/DockClickToggle/status.json"
-    printf '{"state":"OK","pid":1,"version":"1.0","accessibilityTrusted":true,"inputMonitoringGranted":true,"eventTapCreated":true,"lastStartedAt":"x","lastUpdatedAt":"x","lastUpdatedUnix":0,"lastError":null}' > "$status_json"
+    printf '{"state":"OK","pid":1,"version":"1.1.0","accessibilityTrusted":true,"inputMonitoringGranted":true,"eventTapCreated":true,"lastStartedAt":"x","lastUpdatedAt":"x","lastUpdatedUnix":0,"lastError":null}' > "$status_json"
     local out
     out=$(HOME="$sandbox/home" INSTALL_DIR="$install_dir" /bin/zsh "$repo_dir/scripts/diagnose.sh" --json)
     if printf '%s' "$out" | /usr/bin/grep -q "launchAgentProgramArguments"; then

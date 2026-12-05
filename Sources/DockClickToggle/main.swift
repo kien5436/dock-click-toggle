@@ -37,6 +37,11 @@ func needsTapRecovery(tapExists: Bool, tapEnabled: Bool) -> Bool {
     !tapExists || !tapEnabled
 }
 
+// Finder lists its desktop as an AXScrollArea in AXWindows; only AXWindow elements are real windows.
+func countsAsUnminimizedWindow(role: String?, minimized: Bool?) -> Bool {
+    role == kAXWindowRole as String && minimized == false
+}
+
 struct StatusPayload: Codable {
     let state: String
     let pid: Int32
@@ -576,7 +581,10 @@ final class DockClickToggle {
         }
 
         return windows.contains { window in
-            axBool(window, kAXMinimizedAttribute) == false
+            countsAsUnminimizedWindow(
+                role: axString(window, kAXRoleAttribute),
+                minimized: axBool(window, kAXMinimizedAttribute)
+            )
         }
     }
 
@@ -588,7 +596,10 @@ final class DockClickToggle {
 
         var minimized = 0
         var failed = 0
-        for window in windows where axBool(window, kAXMinimizedAttribute) == false {
+        for window in windows where countsAsUnminimizedWindow(
+            role: axString(window, kAXRoleAttribute),
+            minimized: axBool(window, kAXMinimizedAttribute)
+        ) {
             let result = AXUIElementSetAttributeValue(
                 window,
                 kAXMinimizedAttribute as CFString,

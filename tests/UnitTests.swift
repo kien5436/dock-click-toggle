@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -47,6 +48,12 @@ func runUnitTests() {
     check("needsTapRecovery.existsDisabled", needsTapRecovery(tapExists: true, tapEnabled: false) == true)
     check("needsTapRecovery.nilEnabled", needsTapRecovery(tapExists: false, tapEnabled: true) == true)
     check("needsTapRecovery.nilDisabled", needsTapRecovery(tapExists: false, tapEnabled: false) == true)
+
+    check("countsAsUnminimizedWindow.window", countsAsUnminimizedWindow(role: kAXWindowRole as String, minimized: false) == true)
+    check("countsAsUnminimizedWindow.finderDesktop", countsAsUnminimizedWindow(role: kAXScrollAreaRole as String, minimized: false) == false)
+    check("countsAsUnminimizedWindow.minimized", countsAsUnminimizedWindow(role: kAXWindowRole as String, minimized: true) == false)
+    check("countsAsUnminimizedWindow.nilRole", countsAsUnminimizedWindow(role: nil, minimized: false) == false)
+    check("countsAsUnminimizedWindow.nilMinimized", countsAsUnminimizedWindow(role: kAXWindowRole as String, minimized: nil) == false)
 
     print("unit: \(passes) passed, \(failures) failed")
     if failures > 0 {

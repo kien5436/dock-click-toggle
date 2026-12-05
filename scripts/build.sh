@@ -61,13 +61,8 @@ mkdir -p \
 cp "$repo_dir/scripts/start-via-open.sh" "$app_dir/Contents/Resources/start-via-open.sh"
 chmod +x "$app_dir/Contents/Resources/start-via-open.sh"
 
-/usr/bin/swiftc \
-    "$repo_dir/Sources/DockClickToggle/main.swift" \
-    -o "$app_dir/Contents/MacOS/DockClickToggle" \
-    -framework AppKit \
-    -framework ApplicationServices \
-    -framework CoreGraphics \
-    -framework ServiceManagement
+/usr/bin/swift build --package-path "$repo_dir" -c release --scratch-path "$repo_dir/.build/spm" --product DockClickToggle
+cp "$repo_dir/.build/spm/release/DockClickToggle" "$app_dir/Contents/MacOS/DockClickToggle"
 
 cp "$repo_dir/packaging/Info.plist" "$app_dir/Contents/Info.plist"
 

@@ -10,24 +10,11 @@ skip() { printf 'skip: %s\n' "$*"; }
 
 # ---------- unit ----------
 run_unit_tests() {
-    local tmpdir
-    tmpdir="$(mktemp -d)"
-    if /usr/bin/swiftc -D DOCK_CLICK_TOGGLE_TEST \
-        "$repo_dir/Sources/DockClickToggle/main.swift" \
-        "$repo_dir/tests/UnitTests.swift" \
-        -o "$tmpdir/unit-tests" \
-        -framework AppKit -framework ApplicationServices \
-        -framework CoreGraphics -framework ServiceManagement 2>"$tmpdir/build.log"; then
-        if "$tmpdir/unit-tests"; then
-            ok "unit tests pass"
-        else
-            fail "unit tests failed"
-        fi
+    if (cd "$repo_dir" && /usr/bin/swift test --parallel); then
+        ok "unit tests pass"
     else
-        fail "unit tests did not compile"
-        cat "$tmpdir/build.log"
+        fail "unit tests failed"
     fi
-    rm -rf "$tmpdir"
 }
 
 # ---------- policy ----------
@@ -73,16 +60,16 @@ check_launch_agent() {
 
     # main.swift must have no repeating timer in normal path
     local stripped
-    stripped="$(/usr/bin/sed -e 's#//.*##' "$repo_dir/Sources/DockClickToggle/main.swift")"
+    stripped="$(/usr/bin/sed -e 's#//.*##' "$repo_dir/Sources/DockClickToggle/DockClickToggle.swift")"
     # Only permitted timer is the Task 0.4 modal-alert fallback inside promptFatalError.
     local timer_count
     timer_count="$(printf '%s' "$stripped" | /usr/bin/grep -c "Timer.scheduledTimer" || true)"
     if [[ "$timer_count" == "0" ]]; then
         ok "main.swift has no Timer.scheduledTimer"
-    elif [[ "$timer_count" == "1" ]] && /usr/bin/grep -q "promptFatalError" "$repo_dir/Sources/DockClickToggle/main.swift"; then
-        # Verify the single occurrence is inside promptFatalError via awk function tracking.
-        if /usr/bin/awk '/private func promptFatalError\(/{infunc=1} infunc&&/Timer.scheduledTimer/{found=1} /^    (private func|func) /&&!/promptFatalError/{if(infunc&&!found)bad=1; infunc=0} END{exit(!(found&&!bad))}' \
-            "$repo_dir/Sources/DockClickToggle/main.swift"; then
+    elif [[ "$timer_count" == "1" ]] && /usr/bin/grep -q "promptFatalError" "$repo_dir/Sources/DockClickToggle/DockClickToggle.swift"; then
+        # Verify the single occurrence is inside promptFatalError via function-range extraction.
+        if /usr/bin/awk '/private func promptFatalError\(/{flag=1; next} flag && /^[ \t]*(private[ \t]+)?func[ \t]/{flag=0} flag' \
+            "$repo_dir/Sources/DockClickToggle/DockClickToggle.swift" | /usr/bin/grep -q "Timer.scheduledTimer"; then
             ok "main.swift timer only as modal fallback in promptFatalError"
         else
             fail "main.swift Timer.scheduledTimer outside promptFatalError"
@@ -106,8 +93,8 @@ check_launch_agent() {
         ok "main.swift has no heartbeatTimer"
     fi
     # asyncAfter only in recovery path; allow it, but require requestRecovery/attemptRecovery exist
-    if /usr/bin/grep -q "requestRecovery" "$repo_dir/Sources/DockClickToggle/main.swift" && \
-       /usr/bin/grep -q "attemptRecovery" "$repo_dir/Sources/DockClickToggle/main.swift"; then
+    if /usr/bin/grep -q "requestRecovery" "$repo_dir/Sources/DockClickToggle/DockClickToggle.swift" && \
+       /usr/bin/grep -q "attemptRecovery" "$repo_dir/Sources/DockClickToggle/DockClickToggle.swift"; then
         ok "main.swift has requestRecovery/attemptRecovery"
     else
         fail "main.swift missing requestRecovery/attemptRecovery"
@@ -115,14 +102,14 @@ check_launch_agent() {
     # asyncAfter appears only in the recovery backoff (attemptRecovery).
     local async_total
     async_total="$(printf '%s' "$stripped" | /usr/bin/grep -c "asyncAfter" || true)"
-    if [[ "$async_total" == "1" ]] && /usr/bin/awk '/func attemptRecovery\(/{infunc=1} infunc&&/asyncAfter/{found=1} infunc&&/^    \}/{infunc=0} END{exit(!found)}' \
-        "$repo_dir/Sources/DockClickToggle/main.swift"; then
+    if [[ "$async_total" == "1" ]] && /usr/bin/awk '/func attemptRecovery\(/{flag=1; next} flag && /^[ \t]*(private[ \t]+)?func[ \t]/{flag=0} flag' \
+        "$repo_dir/Sources/DockClickToggle/DockClickToggle.swift" | /usr/bin/grep -q "asyncAfter"; then
         ok "asyncAfter only in recovery path"
     else
         fail "asyncAfter outside recovery path"
     fi
     # modal-alert fallback timer inside promptFatalError is permitted; SIGUSR1 hook required
-    if /usr/bin/grep -q 'signal(SIGUSR1, SIG_IGN)' "$repo_dir/Sources/DockClickToggle/main.swift"; then
+    if /usr/bin/grep -q 'signal(SIGUSR1, SIG_IGN)' "$repo_dir/Sources/DockClickToggle/DockClickToggle.swift"; then
         ok "main.swift has SIGUSR1 hook"
     else
         fail "main.swift missing SIGUSR1 hook"

@@ -31,5 +31,13 @@ jobs:
           test -x .build/DockClickToggle.app/Contents/Resources/start-via-open.sh
           test -f .build/DockClickToggle.app/Contents/Resources/AppIcon.icns
 
+      - name: Lint and format check
+        run: |
+          brew install swift-format
+          ./scripts/lint.sh
+
+      - name: Run unit tests
+        run: swift test --parallel
+
       - name: Run test suite
         run: ./scripts/test.sh

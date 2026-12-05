@@ -179,6 +179,17 @@ The built app is written to:
 .build/DockClickToggle.app
 ```
 
+## Lint and Format
+
+[swift-format](https://github.com/swiftlang/swift-format) enforces style (config in `.swift-format`):
+
+```bash
+./scripts/lint.sh         # check only, fails on violations
+./scripts/lint.sh --fix   # auto-format in place
+```
+
+CI installs `swift-format` via Homebrew and runs the check on every push and pull request.
+
 ## Local Stable Signing
 
 For local development, create a stable self-signed code signing identity:

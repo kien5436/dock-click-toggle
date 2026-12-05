@@ -5,12 +5,6 @@ import Darwin
 import DockClickToggleCore
 import Foundation
 
-struct DockItem {
-  let title: String
-  let url: URL
-  let frame: CGRect
-}
-
 struct PendingClick {
   let bundleIdentifier: String
   let downPoint: CGPoint
@@ -32,9 +26,6 @@ final class DockClickToggle {
   private var isTearingDown = false
   private var lastRecoveredAt = Date.distantPast
   private let statusStore = StatusStore()
-  private let maxConsecutiveTimeouts = 5
-  private let maxClickMovement: CGFloat = 5
-  private let maxClickDuration: TimeInterval = 0.50
   private let dockCacheTTL: TimeInterval = 2.0
   private let axPermissionLogInterval: TimeInterval = 30
 
@@ -274,7 +265,7 @@ final class DockClickToggle {
           fputs(
             "DockClickToggle: event tap still disabled after re-enable (\(consecutiveTimeouts)).\n",
             stderr)
-          if consecutiveTimeouts >= maxConsecutiveTimeouts {
+          if shouldForceTapRecovery(consecutiveTimeouts: consecutiveTimeouts) {
             consecutiveTimeouts = 0
             requestRecovery(reason: "event_tap_disabled")
           }
@@ -313,14 +304,14 @@ final class DockClickToggle {
       return sameFileURL(item.url, bundleURL)
     }()
     let hasWindow = bundleIdentifier.map { hasUnminimizedWindow(bundleIdentifier: $0) } ?? false
-    let cooldownElapsed = Date().timeIntervalSince(lastActionAt) > 0.18
+    let actionReady = cooldownElapsed(since: lastActionAt, now: Date())
     guard
       shouldMinimize(
         hasModifierKeys: modifiers,
         dockHit: item != nil,
         isFrontmostMatch: isFrontmostMatch,
         hasUnminimizedWindow: hasWindow,
-        cooldownElapsed: cooldownElapsed
+        cooldownElapsed: actionReady
       ),
       let bundleIdentifier
     else {
@@ -342,10 +333,12 @@ final class DockClickToggle {
     pendingClick = nil
 
     let upPoint = event.location
-    let duration = Date().timeIntervalSince(pending.downAt)
-    guard distance(pending.downPoint, upPoint) <= maxClickMovement,
-      duration <= maxClickDuration,
-      NSWorkspace.shared.frontmostApplication?.bundleIdentifier == pending.bundleIdentifier
+    guard
+      clickCompletes(
+        down: pending.downPoint, up: upPoint, downAt: pending.downAt, now: Date(),
+        downBundleID: pending.bundleIdentifier,
+        frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+      )
     else {
       return Unmanaged.passUnretained(event)
     }
@@ -449,13 +442,12 @@ final class DockClickToggle {
   private func dockItem(at point: CGPoint) -> DockItem? {
     refreshDockItemCacheIfNeeded()
 
-    return dockItemCache.first {
-      $0.frame.insetBy(dx: -3, dy: -3).contains(point)
-    }
+    return DockClickToggleCore.dockItem(at: point, in: dockItemCache)
   }
 
   private func refreshDockItemCacheIfNeeded() {
-    guard Date().timeIntervalSince(lastDockCacheRefresh) > dockCacheTTL else {
+    guard shouldRefreshDockCache(lastRefresh: lastDockCacheRefresh, now: Date(), ttl: dockCacheTTL)
+    else {
       return
     }
 
@@ -556,7 +548,7 @@ final class DockClickToggle {
       }
     }
 
-    if minimized == 0 && failed > 0 {
+    if minimizeOutcome(minimized: minimized, failed: failed) == .keepVisible {
       fputs(
         "DockClickToggle: failed to minimize visible windows for \(bundleIdentifier); not hiding app.\n",
         stderr)

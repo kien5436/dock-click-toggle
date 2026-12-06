@@ -28,7 +28,11 @@ It needs macOS permissions because of how the feature works:
 
 ## Install
 
-Clone the repo, then run:
+Download the DMG from [GitHub Releases](https://github.com/kien5436/dock-click-toggle/releases), open it, and copy `DockClickToggle.app` to `/Applications`. Then enable both permissions in System Settings (see below).
+
+> Note: release builds are ad-hoc signed, so Gatekeeper may warn on first launch. Right-click the app and choose Open to allow it.
+
+Or clone the repo and build from source:
 
 ```bash
 ./scripts/install.sh

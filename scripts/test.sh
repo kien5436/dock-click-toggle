@@ -68,7 +68,7 @@ check_launch_agent() {
         ok "main.swift has no Timer.scheduledTimer"
     elif [[ "$timer_count" == "1" ]] && /usr/bin/grep -q "promptFatalError" "$repo_dir/Sources/DockClickToggle/DockClickToggle.swift"; then
         # Verify the single occurrence is inside promptFatalError via function-range extraction.
-        if /usr/bin/awk '/private func promptFatalError\(/{flag=1; next} flag && /^[ \t]*(private[ \t]+)?func[ \t]/{flag=0} flag' \
+        if /usr/bin/awk '/private func promptFatalError\(error:/{flag=1; next} flag && /^[ \t]*(private[ \t]+)?func[ \t]/{flag=0} flag' \
             "$repo_dir/Sources/DockClickToggle/DockClickToggle.swift" | /usr/bin/grep -q "Timer.scheduledTimer"; then
             ok "main.swift timer only as modal fallback in promptFatalError"
         else
@@ -114,24 +114,24 @@ check_launch_agent() {
     else
         fail "main.swift missing SIGUSR1 hook"
     fi
+    # Granted permissions only take effect in a fresh process, so the fatal
+    # alert must offer Quit, never an in-process Retry.
+    if /usr/bin/grep -q 'addButton(withTitle: "Retry")' "$repo_dir/Sources/DockClickToggle/DockClickToggle.swift"; then
+        fail "fatal alert still offers Retry"
+    else
+        ok "fatal alert has no Retry button"
+    fi
 }
 
-# ---------- supervisor policy (needs Aqua) ----------
-check_supervisor_policy() {
-    if [[ -z "${AQUA_SESSION:-}" && "$(/usr/bin/whoami)" != "" ]]; then
-        # LaunchServices stub test requires a GUI session; detect via WindowServer
-        if ! /usr/bin/pgrep -x WindowServer >/dev/null 2>&1; then
-            skip "supervisor policy needs Aqua session (no WindowServer)"
-            return 0
-        fi
-    fi
-    local sandbox stub_src stub_app stub_contents
-    sandbox="$(mktemp -d)"
-    # shellcheck disable=SC2064
-    trap "rm -rf '$sandbox'" EXIT
-    stub_src="$sandbox/stub.swift"
-    stub_app="$sandbox/DockClickToggleStub.app"
-    stub_contents="$stub_app/Contents/MacOS"
+# ---------- supervisor stub builder (shared) ----------
+# Builds the LaunchServices stub app into $1 and sets SUPERVISOR_STUB_APP.
+# Returns nonzero when the stub cannot be built (callers skip).
+SUPERVISOR_STUB_APP=""
+make_supervisor_stub() {
+    local sandbox="$1"
+    local stub_src="$sandbox/stub.swift"
+    local stub_app="$sandbox/DockClickToggleStub.app"
+    local stub_contents="$stub_app/Contents/MacOS"
     mkdir -p "$stub_contents"
     cat > "$stub_src" <<'SWIFT'
 import Foundation

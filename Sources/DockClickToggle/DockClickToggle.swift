@@ -34,14 +34,12 @@ final class DockClickToggle {
     writeStatus(state: "STARTING", eventTapCreated: false, lastError: nil)
 
     if let error = checkRequiredPermissions() {
-      if !promptFatalError(error: error) {
-        Darwin.exit(1)
-      }
+      promptFatalError(error: error)
+      Darwin.exit(1)
     } else if !createAndAttachEventTapWithRetries() {
       let error = checkRequiredPermissions() ?? "event_tap_create_failed"
-      if !promptFatalError(error: error) {
-        Darwin.exit(1)
-      }
+      promptFatalError(error: error)
+      Darwin.exit(1)
     }
 
     registerSessionObservers()
@@ -152,62 +150,42 @@ final class DockClickToggle {
     }
     isRecoveringEventTap = false
     let error = checkRequiredPermissions() ?? "event_tap_recreate_failed"
-    if promptFatalError(error: error) {
-      lastRecoveredAt = Date()
-      consecutiveTimeouts = 0
-      writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
-    } else {
-      Darwin.exit(1)
-    }
+    promptFatalError(error: error)
+    Darwin.exit(1)
   }
 
   private func hasGUISession() -> Bool {
     CGSessionCopyCurrentDictionary() != nil
   }
 
-  private func promptFatalError(error: String) -> Bool {
+  private func promptFatalError(error: String) {
     writeStatus(state: "ATTENTION", eventTapCreated: false, lastError: error)
     fputs("DockClickToggle: FATAL: \(error)\n", stderr)
     guard hasGUISession() else {
       writeStatus(state: "RETRY", eventTapCreated: false, lastError: error)
-      return false
+      return
     }
     let missing = missingPermissions()
     let detail =
       missing.isEmpty
-      ? "Error: \(error). Check System Settings > Privacy & Security."
-      : "Missing permission(s): \(missing.joined(separator: ", ")). Enable them in System Settings > Privacy & Security, then click Retry."
-    while true {
-      let alert = NSAlert()
-      alert.messageText = "DockClickToggle needs attention"
-      alert.informativeText = detail
-      alert.alertStyle = .critical
-      alert.addButton(withTitle: "Retry")
-      alert.addButton(withTitle: "Quit")
-      // Modal fallback: the dispatch signal source may not run while the
-      // modal loop is up, so poll the termination flag to honor SIGTERM.
-      let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) {
-        [weak self] _ in
-        if self?.isTearingDown == true {
-          NSApplication.shared.abortModal()
-        }
-      }
-      let response = alert.runModal()
-      timer.invalidate()
-      if isTearingDown {
-        return false
-      }
-      if response == .alertFirstButtonReturn {
-        if checkRequiredPermissions() == nil, createAndAttachEventTap() {
-          writeStatus(state: "OK", eventTapCreated: true, lastError: nil)
-          return true
-        }
-        continue
-      } else {
-        writeStatus(state: "FAIL", eventTapCreated: false, lastError: error)
-        return false
+      ? "Error: \(error). Check System Settings > Privacy & Security, then reopen DockClickToggle."
+      : "Missing permission(s): \(missing.joined(separator: ", ")). Enable them in System Settings > Privacy & Security."
+    let alert = NSAlert()
+    alert.messageText = "DockClickToggle needs attention"
+    alert.informativeText = detail
+    alert.alertStyle = .critical
+    alert.addButton(withTitle: "Quit")
+    // Modal fallback: the dispatch signal source may not run while the
+    // modal loop is up, so poll the termination flag to honor SIGTERM.
+    let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) {
+      [weak self] _ in
+      if self?.isTearingDown == true {
+        NSApplication.shared.abortModal()
       }
     }
+    alert.runModal()
+    timer.invalidate()
+    writeStatus(state: "FAIL", eventTapCreated: false, lastError: error)
   }
 
   private func registerSessionObservers() {

@@ -60,7 +60,7 @@ To check the current permission state without opening prompts:
 /Applications/DockClickToggle.app/Contents/MacOS/DockClickToggle --permission-status
 ```
 
-On a clean Mac, the first launch shows a native permission alert naming the missing permissions. Click Retry after granting them, or Quit to stop. After enabling permissions, restart the LaunchAgent if needed:
+On a clean Mac, the first launch shows a native permission alert naming the missing permissions. Grant them, then quit and reopen the app (macOS only applies new grants to a fresh process). After enabling permissions, restart the LaunchAgent if needed:
 
 ```bash
 launchctl kickstart -k gui/$(id -u)/local.dock-click-toggle
@@ -151,7 +151,7 @@ Possible status states:
 
 ## Error Reporting
 
-A fatal condition (missing permissions, or an event tap that cannot be re-created) is never silent: the app records `ATTENTION` in `status.json`, writes to `err.log`, and shows a native alert naming the missing permissions. Click Retry to re-check permissions and re-create the tap in place, or Quit to stop (the job stays down). With no GUI session the app records `RETRY` instead so launchd retries. To restart after fixing permissions, `kickstart` the job (see Manual Restart).
+A fatal condition (missing permissions, or an event tap that cannot be re-created) is never silent: the app records `ATTENTION` in `status.json`, writes to `err.log`, and shows a native alert naming the missing permissions. Quit to stop (the job stays down); granted permissions only take effect in a fresh process, so the alert offers no in-place retry. With no GUI session the app records `RETRY` instead so launchd retries. To restart after fixing permissions, `kickstart` the job (see Manual Restart).
 
 ## Manual Restart
 
@@ -272,7 +272,7 @@ Read the error log:
 tail -80 "$HOME/Library/Logs/DockClickToggle/err.log"
 ```
 
-Permission failures surface as `ATTENTION` (alert on screen) or `RETRY` (no GUI session), not `FAIL`. If permissions look enabled but the alert keeps returning, toggle DockClickToggle off and back on in:
+Permission failures surface as `ATTENTION` (alert on screen) or `RETRY` (no GUI session), not `FAIL`. If permissions look enabled but the alert still appears, toggle DockClickToggle off and back on in:
 
 - System Settings > Privacy & Security > Accessibility
 - System Settings > Privacy & Security > Input Monitoring

@@ -136,6 +136,7 @@ final class DockClickToggle {
   private func attemptRecovery(attempt: Int) {
     if createAndAttachEventTap() {
       lastRecoveredAt = Date()
+      statusStore.noteRecovery()
       isRecoveringEventTap = false
       consecutiveTimeouts = 0
       writeStatus(state: "OK", eventTapCreated: true, lastError: nil)

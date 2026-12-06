@@ -140,6 +140,18 @@ let cfgURL = bundle.url(forResource: "stub-config", withExtension: "plist")!
 let cfg = NSDictionary(contentsOf: cfgURL) as! [String: String]
 let statusPath = cfg["statusPath"]!
 let state = cfg["state"]!
+let startsPath = cfg["startsPath"] ?? ""
+if !startsPath.isEmpty {
+    if FileManager.default.fileExists(atPath: startsPath) {
+        if let fh = try? FileHandle(forWritingTo: URL(fileURLWithPath: startsPath)) {
+            try? fh.seekToEnd()
+            fh.write(Data("1\n".utf8))
+            try? fh.close()
+        }
+    } else {
+        try? "1\n".write(toFile: startsPath, atomically: true, encoding: .utf8)
+    }
+}
 if state == "__IGNORE_TERM__" {
     signal(SIGTERM, SIG_IGN)
     try! "{\"state\": \"RECOVERING\"}".write(toFile: statusPath, atomically: true, encoding: .utf8)
@@ -169,17 +181,37 @@ SWIFT
 </plist>
 PLIST
     if ! /usr/bin/swiftc "$stub_src" -o "$stub_contents/DockClickToggleStub" -framework Foundation 2>/dev/null; then
+        return 1
+    fi
+    mkdir -p "$stub_app/Contents"
+    cp "$sandbox/Info.plist" "$stub_app/Contents/Info.plist"
+    /usr/bin/codesign -f --sign - "$stub_app" 2>/dev/null || true
+    SUPERVISOR_STUB_APP="$stub_app"
+}
+
+# ---------- supervisor policy (needs Aqua) ----------
+check_supervisor_policy() {
+    if [[ -z "${AQUA_SESSION:-}" && "$(/usr/bin/whoami)" != "" ]]; then
+        # LaunchServices stub test requires a GUI session; detect via WindowServer
+        if ! /usr/bin/pgrep -x WindowServer >/dev/null 2>&1; then
+            skip "supervisor policy needs Aqua session (no WindowServer)"
+            return 0
+        fi
+    fi
+    local sandbox stub_app
+    sandbox="$(mktemp -d)"
+    # shellcheck disable=SC2064
+    trap "rm -rf '$sandbox'" EXIT
+    if ! make_supervisor_stub "$sandbox"; then
         skip "supervisor policy needs swiftc stub build"
         rm -rf "$sandbox"
         trap - EXIT
         return 0
     fi
-    mkdir -p "$stub_app/Contents"
-    cp "$sandbox/Info.plist" "$stub_app/Contents/Info.plist"
-    /usr/bin/codesign -f --sign - "$stub_app" 2>/dev/null || true
+    stub_app="$SUPERVISOR_STUB_APP"
 
     write_stub_config() {
-        local home="$1" state="$2"
+        local home="$1" state="$2" starts="${3:-}"
         mkdir -p "$stub_app/Contents/Resources"
         cat > "$stub_app/Contents/Resources/stub-config.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -190,6 +222,8 @@ PLIST
     <string>$home/Library/Application Support/DockClickToggle/status.json</string>
     <key>state</key>
     <string>$state</string>
+    <key>startsPath</key>
+    <string>$starts</string>
 </dict>
 </plist>
 PLIST
@@ -251,6 +285,236 @@ PLIST
     trap - EXIT
 }
 
+# ---------- launchd supervision (real launchd, hermetic stub job) ----------
+check_launchd_supervision() {
+    if ! /bin/launchctl print "gui/$UID" >/dev/null 2>&1; then
+        skip "launchd supervision needs GUI login domain"
+        return 0
+    fi
+    if ! /usr/bin/pgrep -x WindowServer >/dev/null 2>&1; then
+        skip "launchd supervision needs Aqua session (no WindowServer)"
+        return 0
+    fi
+    local sandbox stub_app
+    sandbox="$(mktemp -d)"
+    if ! make_supervisor_stub "$sandbox"; then
+        skip "launchd supervision needs swiftc stub build"
+        rm -rf "$sandbox"
+        return 0
+    fi
+    stub_app="$SUPERVISOR_STUB_APP"
+    local label="local.dock-click-toggle.launchd-check.$RANDOM"
+    local plist="$sandbox/job.plist"
+    local log_out="$sandbox/stdout.log"
+    local log_err="$sandbox/stderr.log"
+    local cleaned=0
+    cleanup_launchd_job() {
+        if [[ "$cleaned" == "0" ]]; then
+            cleaned=1
+            /bin/launchctl bootout "gui/$UID" "$plist" 2>/dev/null || true
+            /usr/bin/pkill -9 -x DockClickToggleStub 2>/dev/null || true
+        fi
+    }
+    # shellcheck disable=SC2064
+    trap "cleanup_launchd_job; rm -rf '$sandbox'" EXIT
+
+    run_launchd_case() {
+        local state="$1" want="$2" desc="$3" wait_secs="$4"
+        local home="$sandbox/home-$desc"
+        local starts="$sandbox/starts-$desc"
+        mkdir -p "$home/Library/Application Support/DockClickToggle"
+        rm -f "$starts"
+        mkdir -p "$stub_app/Contents/Resources"
+        cat > "$stub_app/Contents/Resources/stub-config.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>statusPath</key>
+    <string>$home/Library/Application Support/DockClickToggle/status.json</string>
+    <key>state</key>
+    <string>$state</string>
+    <key>startsPath</key>
+    <string>$starts</string>
+</dict>
+</plist>
+PLIST
+        # HOME must be set by the wrapper, not the plist, so launchd's own
+        # HOME cannot win.
+        cat > "$sandbox/wrapper-$desc.sh" <<WRAPPER
+#!/bin/zsh
+export HOME="$home"
+exec /bin/zsh "$repo_dir/scripts/start-via-open.sh"
+WRAPPER
+        /bin/chmod +x "$sandbox/wrapper-$desc.sh"
+        cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$label</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/zsh</string>
+        <string>$sandbox/wrapper-$desc.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>1</integer>
+    <key>StandardErrorPath</key>
+    <string>$log_err</string>
+    <key>StandardOutPath</key>
+    <string>$log_out</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>DOCK_CLICK_TOGGLE_APP_PATH</key>
+        <string>$stub_app</string>
+        <key>DOCK_CLICK_TOGGLE_PROCESS_NAME</key>
+        <string>DockClickToggleStub</string>
+    </dict>
+</dict>
+</plist>
+PLIST
+        /bin/launchctl bootout "gui/$UID" "$plist" 2>/dev/null || true
+        if ! /bin/launchctl bootstrap "gui/$UID" "$plist" 2>/dev/null; then
+            fail "launchd $desc: bootstrap failed"
+            return
+        fi
+        local i count=0
+        for i in $(/usr/bin/seq 1 $((wait_secs * 2))); do
+            sleep 0.5
+            if [[ -f "$starts" ]]; then
+                count=$(/usr/bin/wc -l < "$starts" | /usr/bin/tr -d ' ')
+            fi
+            if [[ "$want" == "many" && "$count" -ge 2 ]]; then
+                break
+            fi
+        done
+        if [[ -f "$starts" ]]; then
+            count=$(/usr/bin/wc -l < "$starts" | /usr/bin/tr -d ' ')
+        fi
+        if [[ "$want" == "many" ]]; then
+            if [[ "$count" -ge 2 ]]; then
+                ok "launchd relaunches on nonzero launcher exit ($count starts)"
+            else
+                fail "launchd $desc expected >=2 starts got $count"
+            fi
+        else
+            if [[ "$count" == "1" ]]; then
+                ok "launchd stays down on FAIL (1 start)"
+            else
+                fail "launchd $desc expected 1 start got $count"
+            fi
+        fi
+        /bin/launchctl bootout "gui/$UID" "$plist" 2>/dev/null || true
+        sleep 1
+    }
+
+    run_launchd_case "OK" many "restart" 8
+    run_launchd_case "FAIL" one "staydown" 6
+
+    cleanup_launchd_job
+    if /bin/launchctl print "gui/$UID/$label" >/dev/null 2>&1; then
+        fail "launchd check cleanup left job loaded"
+    else
+        ok "launchd check cleanup"
+    fi
+    if /usr/bin/pgrep -x DockClickToggleStub >/dev/null 2>&1; then
+        fail "launchd check cleanup left stub running"
+    else
+        ok "launchd stub stopped"
+    fi
+    rm -rf "$sandbox"
+    trap - EXIT
+}
+
+# ---------- single instance ----------
+check_single_instance() {
+    if ! /usr/bin/pgrep -x DockClickToggle >/dev/null 2>&1; then
+        skip "single instance needs running app"
+        return 0
+    fi
+    local bin="/Applications/DockClickToggle.app/Contents/MacOS/DockClickToggle"
+    if [[ ! -x "$bin" ]]; then
+        skip "single instance needs installed app"
+        return 0
+    fi
+    local status_file="$HOME/Library/Application Support/DockClickToggle/status.json"
+    local before_pid before_updated
+    before_pid="$(/usr/bin/plutil -extract pid raw -o - "$status_file" 2>/dev/null || echo "")"
+    before_updated="$(/usr/bin/plutil -extract lastUpdatedAt raw -o - "$status_file" 2>/dev/null || echo "")"
+    local err code child
+    err="$(mktemp)"
+    "$bin" 2>"$err" &
+    child=$!
+    sleep 2
+    if /bin/kill -0 "$child" 2>/dev/null; then
+        /bin/kill -9 "$child" 2>/dev/null || true
+        wait "$child" 2>/dev/null || true
+        rm -f "$err"
+        fail "second instance did not exit promptly"
+        return
+    fi
+    wait "$child"; code=$?
+    if [[ "$code" == "0" ]]; then
+        ok "second launch refused (exit 0)"
+    else
+        fail "second launch exit $code, expected 0"
+    fi
+    if /usr/bin/grep -q "another instance is already running" "$err"; then
+        ok "second launch explains refusal on stderr"
+    else
+        fail "second launch missing refusal message on stderr"
+    fi
+    rm -f "$err"
+    local after_pid after_updated
+    after_pid="$(/usr/bin/plutil -extract pid raw -o - "$status_file" 2>/dev/null || echo "")"
+    after_updated="$(/usr/bin/plutil -extract lastUpdatedAt raw -o - "$status_file" 2>/dev/null || echo "")"
+    if [[ "$before_pid" == "$after_pid" && "$before_updated" == "$after_updated" ]]; then
+        ok "status.json untouched by second launch"
+    else
+        fail "status.json changed by second launch"
+    fi
+}
+
+# ---------- login item commands (read-only) ----------
+check_login_item_commands() {
+    local bin="$repo_dir/.build/debug/DockClickToggle"
+    if [[ ! -x "$bin" ]]; then
+        bin="/Applications/DockClickToggle.app/Contents/MacOS/DockClickToggle"
+    fi
+    if [[ ! -x "$bin" ]]; then
+        skip "login item commands need built or installed binary"
+        return 0
+    fi
+    local out code
+    out="$("$bin" --login-item-status 2>/dev/null)"
+    code=$?
+    # Note: the plan draft said 0|1, but the implementation prints
+    # true|false via printPermissionStatus; assert the real contract.
+    if [[ "$code" == "0" ]] && [[ "$out" =~ '^loginItemStatus=(enabled|notRegistered|requiresApproval|notFound|unavailable|unknown)$' ]]; then
+        ok "login-item-status reports ($out)"
+    else
+        fail "login-item-status unexpected: code=$code out=$out"
+    fi
+    out="$("$bin" --permission-status 2>/dev/null)"
+    code=$?
+    if [[ "$code" == "0" ]] \
+        && printf '%s' "$out" | /usr/bin/grep -q "^accessibilityTrusted=\(true\|false\)$" \
+        && printf '%s' "$out" | /usr/bin/grep -q "^inputMonitoringGranted=\(true\|false\)$"; then
+        ok "permission-status reports both keys"
+    else
+        fail "permission-status unexpected: code=$code out=$out"
+    fi
+}
+
 # ---------- diagnose fixture ----------
 check_diagnose_fixture() {
     local sandbox install_dir app status_json
@@ -297,6 +561,9 @@ check_diagnose_fixture() {
 run_unit_tests
 check_launch_agent
 check_supervisor_policy
+check_launchd_supervision
+check_single_instance
+check_login_item_commands
 check_diagnose_fixture
 
 if [[ "$failures" -gt 0 ]]; then

@@ -6,6 +6,17 @@ func appVersion() -> String {
   Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
 }
 
+func statusSupportDirectory() -> URL {
+  if let override = ProcessInfo.processInfo.environment["DOCK_CLICK_TOGGLE_SUPPORT_DIR"],
+    !override.isEmpty
+  {
+    return URL(fileURLWithPath: override, isDirectory: true)
+  }
+  return FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent(
+      "Library/Application Support/DockClickToggle", isDirectory: true)
+}
+
 struct StatusPayload: Codable {
   let state: String
   let pid: Int32
@@ -17,10 +28,14 @@ struct StatusPayload: Codable {
   let lastUpdatedAt: String
   let lastUpdatedUnix: Int
   let lastError: String?
+  let recoveryCount: Int
+  let lastRecoveredAt: String?
 }
 
 final class StatusStore {
   private let startedAt = ISO8601DateFormatter().string(from: Date())
+  private var recoveryCount = 0
+  private var lastRecoveredAt: Date?
   private let encoder: JSONEncoder = {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -28,9 +43,12 @@ final class StatusStore {
   }()
 
   private var supportDirectory: URL {
-    FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(
-        "Library/Application Support/DockClickToggle", isDirectory: true)
+    statusSupportDirectory()
+  }
+
+  func noteRecovery(at date: Date = Date()) {
+    recoveryCount += 1
+    lastRecoveredAt = date
   }
 
   var statusURL: URL {
@@ -55,7 +73,9 @@ final class StatusStore {
       lastStartedAt: startedAt,
       lastUpdatedAt: ISO8601DateFormatter().string(from: now),
       lastUpdatedUnix: Int(now.timeIntervalSince1970),
-      lastError: lastError
+      lastError: lastError,
+      recoveryCount: recoveryCount,
+      lastRecoveredAt: lastRecoveredAt.map { ISO8601DateFormatter().string(from: $0) }
     )
 
     do {

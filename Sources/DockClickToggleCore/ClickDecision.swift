@@ -18,8 +18,13 @@ public struct DockItem: Sendable {
   }
 }
 
+public func dockItemIndex(at point: CGPoint, in items: [DockItem]) -> Int? {
+  items.firstIndex { $0.frame.insetBy(dx: -dockHitInset, dy: -dockHitInset).contains(point) }
+}
+
 public func dockItem(at point: CGPoint, in items: [DockItem]) -> DockItem? {
-  items.first { $0.frame.insetBy(dx: -dockHitInset, dy: -dockHitInset).contains(point) }
+  guard let index = dockItemIndex(at: point, in: items) else { return nil }
+  return items[index]
 }
 
 public func shouldRefreshDockCache(lastRefresh: Date, now: Date, ttl: TimeInterval) -> Bool {
@@ -45,11 +50,15 @@ public func cooldownElapsed(since lastActionAt: Date, now: Date) -> Bool {
   now.timeIntervalSince(lastActionAt) > actionCooldown
 }
 
+public func clickGestureCompletes(down: CGPoint, up: CGPoint, downAt: Date, now: Date) -> Bool {
+  distance(down, up) <= maxClickMovement
+    && now.timeIntervalSince(downAt) <= maxClickDuration
+}
+
 public func clickCompletes(
   down: CGPoint, up: CGPoint, downAt: Date, now: Date, downBundleID: String,
   frontmostBundleID: String?
 ) -> Bool {
-  distance(down, up) <= maxClickMovement
-    && now.timeIntervalSince(downAt) <= maxClickDuration
+  clickGestureCompletes(down: down, up: up, downAt: downAt, now: now)
     && frontmostBundleID == downBundleID
 }

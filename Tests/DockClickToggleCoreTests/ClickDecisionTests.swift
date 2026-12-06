@@ -47,6 +47,26 @@ private let downAt = Date(timeIntervalSinceReferenceDate: 1_000_000)
       frontmostBundleID: "com.example.other"))
 }
 
+@Test func clickGestureCompletesWithinBounds() {
+  #expect(
+    clickGestureCompletes(
+      down: down, up: CGPoint(x: 103, y: 104), downAt: downAt,
+      now: downAt.addingTimeInterval(0.3)))
+}
+
+@Test func clickGestureRejectsExcessMovement() {
+  #expect(
+    !clickGestureCompletes(
+      down: down, up: CGPoint(x: 106, y: 100), downAt: downAt,
+      now: downAt.addingTimeInterval(0.3)))
+}
+
+@Test func clickGestureRejectsExcessDuration() {
+  #expect(
+    !clickGestureCompletes(
+      down: down, up: down, downAt: downAt, now: downAt.addingTimeInterval(0.51)))
+}
+
 @Test func cooldownElapsedAfterThreshold() {
   #expect(cooldownElapsed(since: downAt, now: downAt.addingTimeInterval(0.181)))
 }
@@ -79,6 +99,19 @@ private let dockItems = [
 
 @Test func dockMissEmptyCache() {
   #expect(dockItem(at: CGPoint(x: 124, y: 124), in: []) == nil)
+}
+
+@Test func dockItemIndexHit() {
+  #expect(dockItemIndex(at: CGPoint(x: 124, y: 124), in: dockItems) == 0)
+}
+
+@Test func dockItemIndexHonorsInset() {
+  #expect(dockItemIndex(at: CGPoint(x: 97, y: 124), in: dockItems) == 0)
+  #expect(dockItemIndex(at: CGPoint(x: 96, y: 124), in: dockItems) == nil)
+}
+
+@Test func dockItemIndexMissEmpty() {
+  #expect(dockItemIndex(at: CGPoint(x: 124, y: 124), in: []) == nil)
 }
 
 @Test func dockCacheStaleAfterTTL() {

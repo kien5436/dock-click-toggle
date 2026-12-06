@@ -3,48 +3,6 @@ import Testing
 
 @testable import DockClickToggleCore
 
-@Test func shouldMinimizeAllTrue() {
-  #expect(
-    shouldMinimize(
-      hasModifierKeys: false, dockHit: true, isFrontmostMatch: true,
-      hasUnminimizedWindow: true, cooldownElapsed: true))
-}
-
-@Test func shouldMinimizeModifiers() {
-  #expect(
-    !shouldMinimize(
-      hasModifierKeys: true, dockHit: true, isFrontmostMatch: true,
-      hasUnminimizedWindow: true, cooldownElapsed: true))
-}
-
-@Test func shouldMinimizeNonDockHit() {
-  #expect(
-    !shouldMinimize(
-      hasModifierKeys: false, dockHit: false, isFrontmostMatch: true,
-      hasUnminimizedWindow: true, cooldownElapsed: true))
-}
-
-@Test func shouldMinimizeNonFrontmost() {
-  #expect(
-    !shouldMinimize(
-      hasModifierKeys: false, dockHit: true, isFrontmostMatch: false,
-      hasUnminimizedWindow: true, cooldownElapsed: true))
-}
-
-@Test func shouldMinimizeNoUnminimizedWindow() {
-  #expect(
-    !shouldMinimize(
-      hasModifierKeys: false, dockHit: true, isFrontmostMatch: true,
-      hasUnminimizedWindow: false, cooldownElapsed: true))
-}
-
-@Test func shouldMinimizeTooSoon() {
-  #expect(
-    !shouldMinimize(
-      hasModifierKeys: false, dockHit: true, isFrontmostMatch: true,
-      hasUnminimizedWindow: true, cooldownElapsed: false))
-}
-
 @Test func needsTapRecoveryExistsEnabled() {
   #expect(!needsTapRecovery(tapExists: true, tapEnabled: true))
 }
@@ -77,6 +35,94 @@ import Testing
   #expect(!countsAsUnminimizedWindow(role: nil, minimized: false))
 }
 
-@Test func countsAsUnminimizedWindowNilMinimized() {
-  #expect(!countsAsUnminimizedWindow(role: kAXWindowRole as String, minimized: nil))
+@Test func countsAsOpenWindowVisible() {
+  #expect(countsAsOpenWindow(role: kAXWindowRole as String, minimized: false))
+}
+
+@Test func countsAsOpenWindowMinimized() {
+  #expect(countsAsOpenWindow(role: kAXWindowRole as String, minimized: true))
+}
+
+@Test func countsAsOpenWindowFinderDesktopExcluded() {
+  #expect(!countsAsOpenWindow(role: kAXScrollAreaRole as String, minimized: false))
+  #expect(!countsAsOpenWindow(role: kAXScrollAreaRole as String, minimized: true))
+}
+
+@Test func countsAsOpenWindowOtherRoleExcluded() {
+  #expect(!countsAsOpenWindow(role: "AXUnknown", minimized: false))
+}
+
+@Test func countsAsOpenWindowNilStateExcluded() {
+  #expect(!countsAsOpenWindow(role: kAXWindowRole as String, minimized: nil))
+  #expect(!countsAsOpenWindow(role: nil, minimized: false))
+}
+
+@Test func dockClickActionFrontmostMultiWindowExpose() {
+  #expect(
+    dockClickAction(
+      hasModifierKeys: false, dockHit: true, isFrontmostMatch: true, openWindowCount: 2,
+      unminimizedWindowCount: 2, supportsExpose: true, cooldownElapsed: true) == .showExpose)
+}
+
+@Test func dockClickActionBackgroundMultiWindowExpose() {
+  #expect(
+    dockClickAction(
+      hasModifierKeys: false, dockHit: true, isFrontmostMatch: false, openWindowCount: 2,
+      unminimizedWindowCount: 2, supportsExpose: true, cooldownElapsed: true) == .showExpose)
+}
+
+@Test func dockClickActionMixedVisibleMinimizedExpose() {
+  #expect(
+    dockClickAction(
+      hasModifierKeys: false, dockHit: true, isFrontmostMatch: true, openWindowCount: 2,
+      unminimizedWindowCount: 1, supportsExpose: true, cooldownElapsed: true) == .showExpose)
+}
+
+@Test func dockClickActionFrontmostSingleWindowMinimize() {
+  #expect(
+    dockClickAction(
+      hasModifierKeys: false, dockHit: true, isFrontmostMatch: true, openWindowCount: 1,
+      unminimizedWindowCount: 1, supportsExpose: true, cooldownElapsed: true) == .minimize)
+}
+
+@Test func dockClickActionBackgroundSingleWindowPassThrough() {
+  #expect(
+    dockClickAction(
+      hasModifierKeys: false, dockHit: true, isFrontmostMatch: false, openWindowCount: 1,
+      unminimizedWindowCount: 1, supportsExpose: true, cooldownElapsed: true) == .passThrough)
+}
+
+@Test func dockClickActionUnsupportedExposePassThrough() {
+  #expect(
+    dockClickAction(
+      hasModifierKeys: false, dockHit: true, isFrontmostMatch: true, openWindowCount: 2,
+      unminimizedWindowCount: 2, supportsExpose: false, cooldownElapsed: true) == .passThrough)
+}
+
+@Test func dockClickActionModifiersPassThrough() {
+  #expect(
+    dockClickAction(
+      hasModifierKeys: true, dockHit: true, isFrontmostMatch: true, openWindowCount: 2,
+      unminimizedWindowCount: 2, supportsExpose: true, cooldownElapsed: true) == .passThrough)
+}
+
+@Test func dockClickActionDockMissPassThrough() {
+  #expect(
+    dockClickAction(
+      hasModifierKeys: false, dockHit: false, isFrontmostMatch: false, openWindowCount: 2,
+      unminimizedWindowCount: 2, supportsExpose: true, cooldownElapsed: true) == .passThrough)
+}
+
+@Test func dockClickActionZeroWindowsPassThrough() {
+  #expect(
+    dockClickAction(
+      hasModifierKeys: false, dockHit: true, isFrontmostMatch: true, openWindowCount: 0,
+      unminimizedWindowCount: 0, supportsExpose: true, cooldownElapsed: true) == .passThrough)
+}
+
+@Test func dockClickActionCooldownPassThrough() {
+  #expect(
+    dockClickAction(
+      hasModifierKeys: false, dockHit: true, isFrontmostMatch: true, openWindowCount: 2,
+      unminimizedWindowCount: 2, supportsExpose: true, cooldownElapsed: false) == .passThrough)
 }

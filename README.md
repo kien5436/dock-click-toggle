@@ -6,10 +6,9 @@ DockClickToggle is a small macOS utility that makes the macOS Dock, the bottom a
 
 - Click the frontmost app's Dock icon to minimize that app's visible windows.
 - Click the same Dock icon again while it is minimized to let Dock restore it normally.
+- Click a running app's Dock icon when it has more than one open window, including minimized windows, to open native macOS App Exposé for that app so you can pick a window. Choosing the already-frontmost window just leaves App Exposé without minimizing or re-raising it.
 
 It is intentionally tiny, local-only, and dependency-free.
-
-The app includes a custom icon that represents a macOS Dock shelf and a minimize action. The design source is in `assets/icon.svg`, and the build script renders the final `.icns` file automatically.
 
 ## Privacy
 
@@ -19,8 +18,6 @@ It needs macOS permissions because of how the feature works:
 
 - Accessibility: read Dock item metadata and minimize app windows.
 - Input Monitoring: intercept the mouse down/up pair before Dock reopens the app immediately.
-
-All logic runs locally on the Mac.
 
 ## Requirements
 
@@ -151,7 +148,7 @@ Possible status states:
 
 ## Error Reporting
 
-A fatal condition (missing permissions, or an event tap that cannot be re-created) is never silent: the app records `ATTENTION` in `status.json`, writes to `err.log`, and shows a native alert naming the missing permissions. Quit to stop (the job stays down); granted permissions only take effect in a fresh process, so the alert offers no in-place retry. With no GUI session the app records `RETRY` instead so launchd retries. To restart after fixing permissions, `kickstart` the job (see Manual Restart).
+A fatal condition (missing permissions, or an event tap that cannot be re-created) is never silent: the app records `ATTENTION` in `status.json`, writes to `err.log`, and shows a native alert naming the missing permissions. Quit the app and grant permissions. With no GUI session the app records `RETRY` instead so launchd retries. To restart after fixing permissions, `kickstart` the job (see Manual Restart).
 
 ## Manual Restart
 
@@ -245,6 +242,8 @@ INSTALL_DIR="$HOME/Applications" ./scripts/uninstall.sh --purge
 - The app re-creates its event tap on wake, unlock, and app activation without polling; if clicks stop working, check `status.json` (`ATTENTION` means a fatal alert is up, `RETRY` means launchd will retry) and see Troubleshooting.
 - Dragging the current frontmost app's Dock icon may not behave exactly like the native Dock because DockClickToggle consumes the initial mouse-down event for eligible clicks.
 - Some apps with unusual Accessibility window metadata may not minimize every window exactly like a native Dock action.
+- App Exposé is capability-checked at runtime: if the Dock item does not advertise `AXShowExpose`, the click passes through to native Dock behavior instead of triggering Exposé.
+- Window eligibility depends on windows exposed through Accessibility (`AXWindows`); App Exposé owns the final displayed window set, including unminimizing, Space switching, and the already-frontmost-window no-op.
 
 ## Troubleshooting
 

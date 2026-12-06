@@ -558,8 +558,41 @@ check_diagnose_fixture() {
     rm -rf "$sandbox"
 }
 
+# ---------- version consistency ----------
+# packaging/Info.plist is the single source of truth for the release version.
+# Guards version bumps: the built app bundle must carry the packaged version.
+check_version_consistency() {
+    local packaged
+    packaged="$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$repo_dir/packaging/Info.plist" 2>/dev/null || echo "")"
+    if [[ "$packaged" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
+        ok "packaged version is semver ($packaged)"
+    else
+        fail "packaged version is not semver: '$packaged'"
+    fi
+    local built="$repo_dir/.build/DockClickToggle.app/Contents/Info.plist"
+    if [[ ! -f "$built" ]]; then
+        skip "built app version needs ./scripts/build.sh output"
+        return 0
+    fi
+    local built_version built_build packaged_build
+    built_version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$built" 2>/dev/null || echo "")"
+    if [[ "$built_version" == "$packaged" && -n "$packaged" ]]; then
+        ok "built app version matches packaging ($built_version)"
+    else
+        fail "built app version '$built_version' != packaged '$packaged'"
+    fi
+    packaged_build="$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$repo_dir/packaging/Info.plist" 2>/dev/null || echo "")"
+    built_build="$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$built" 2>/dev/null || echo "")"
+    if [[ "$built_build" == "$packaged_build" && -n "$packaged_build" ]]; then
+        ok "built app build number matches packaging ($built_build)"
+    else
+        fail "built app build '$built_build' != packaged '$packaged_build'"
+    fi
+}
+
 run_unit_tests
 check_launch_agent
+check_version_consistency
 check_supervisor_policy
 check_launchd_supervision
 check_single_instance

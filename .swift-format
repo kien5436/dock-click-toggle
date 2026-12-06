@@ -13,7 +13,6 @@
   "lineBreakBeforeEachArgument": false,
   "lineBreakBeforeEachGenericRequirement": false,
   "lineBreakBetweenDeclarationAttributes": false,
-  "lineLength": 100,
   "maximumBlankLines": 1,
   "multiElementCollectionTrailingCommas": true,
   "multilineTrailingCommaBehavior": "keptAsWritten",
@@ -76,6 +75,6 @@
   },
   "spacesAroundRangeFormationOperators": false,
   "spacesBeforeEndOfLineComments": 2,
-  "tabWidth": 8,
+  "tabWidth": 2,
   "version": 1
 }

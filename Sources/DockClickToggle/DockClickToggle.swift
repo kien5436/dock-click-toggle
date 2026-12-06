@@ -6,9 +6,16 @@ import DockClickToggleCore
 import Foundation
 
 struct PendingClick {
+  let action: DockClickAction
   let bundleIdentifier: String
   let downPoint: CGPoint
   let downAt: Date
+  let dockElement: AXUIElement
+}
+
+private struct DockEntry {
+  let item: DockItem
+  let element: AXUIElement
 }
 
 final class DockClickToggle {
@@ -17,7 +24,7 @@ final class DockClickToggle {
   private var signalSources: [DispatchSourceSignal] = []
   private var sessionObservers: [NSObjectProtocol] = []
   private var pendingClick: PendingClick?
-  private var dockItemCache: [DockItem] = []
+  private var dockItemCache: [DockEntry] = []
   private var lastDockCacheRefresh = Date.distantPast
   private var lastActionAt = Date.distantPast
   private var lastAXPermissionLogAt = Date.distantPast
@@ -274,33 +281,48 @@ final class DockClickToggle {
 
     let modifiers = hasModifierKeys(event)
     let point = event.location
-    let item = dockItem(at: point)
-    let frontmost = NSWorkspace.shared.frontmostApplication
-    let bundleIdentifier = frontmost?.bundleIdentifier
-    let bundleURL = frontmost?.bundleURL
-    let isFrontmostMatch: Bool = {
-      guard let item, let bundleURL else { return false }
-      return sameFileURL(item.url, bundleURL)
-    }()
-    let hasWindow = bundleIdentifier.map { hasUnminimizedWindow(bundleIdentifier: $0) } ?? false
-    let actionReady = cooldownElapsed(since: lastActionAt, now: Date())
+    guard let entry = dockItem(at: point) else {
+      return Unmanaged.passUnretained(event)
+    }
     guard
-      shouldMinimize(
-        hasModifierKeys: modifiers,
-        dockHit: item != nil,
-        isFrontmostMatch: isFrontmostMatch,
-        hasUnminimizedWindow: hasWindow,
-        cooldownElapsed: actionReady
-      ),
-      let bundleIdentifier
+      let target = NSWorkspace.shared.runningApplications.first(where: {
+        guard let bundleURL = $0.bundleURL else { return false }
+        return sameFileURL(entry.item.url, bundleURL)
+      }),
+      let bundleIdentifier = target.bundleIdentifier
     else {
+      return Unmanaged.passUnretained(event)
+    }
+    let frontmost = NSWorkspace.shared.frontmostApplication
+    let isFrontmostMatch: Bool = {
+      guard let frontURL = frontmost?.bundleURL else { return false }
+      return sameFileURL(entry.item.url, frontURL)
+    }()
+    let windows = appWindows(target) ?? []
+    var openCount = 0
+    var unminimizedCount = 0
+    for window in windows {
+      let role: String? = axValue(window, kAXRoleAttribute)
+      let minimized: Bool? = axValue(window, kAXMinimizedAttribute)
+      if countsAsOpenWindow(role: role, minimized: minimized) { openCount += 1 }
+      if countsAsUnminimizedWindow(role: role, minimized: minimized) { unminimizedCount += 1 }
+    }
+    let action = dockClickAction(
+      hasModifierKeys: modifiers, dockHit: true, isFrontmostMatch: isFrontmostMatch,
+      openWindowCount: openCount, unminimizedWindowCount: unminimizedCount,
+      supportsExpose: dockSupportsExpose(entry.element),
+      cooldownElapsed: cooldownElapsed(since: lastActionAt, now: Date())
+    )
+    guard action == .minimize || action == .showExpose else {
       return Unmanaged.passUnretained(event)
     }
 
     pendingClick = PendingClick(
+      action: action,
       bundleIdentifier: bundleIdentifier,
       downPoint: point,
-      downAt: Date()
+      downAt: Date(),
+      dockElement: entry.element
     )
     return nil
   }
@@ -312,19 +334,55 @@ final class DockClickToggle {
     pendingClick = nil
 
     let upPoint = event.location
-    guard
-      clickCompletes(
-        down: pending.downPoint, up: upPoint, downAt: pending.downAt, now: Date(),
-        downBundleID: pending.bundleIdentifier,
-        frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-      )
-    else {
+    switch pending.action {
+    case .passThrough:
       return Unmanaged.passUnretained(event)
-    }
+    case .minimize:
+      guard
+        clickCompletes(
+          down: pending.downPoint, up: upPoint, downAt: pending.downAt, now: Date(),
+          downBundleID: pending.bundleIdentifier,
+          frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        )
+      else {
+        return Unmanaged.passUnretained(event)
+      }
 
-    lastActionAt = Date()
-    minimizeWindows(bundleIdentifier: pending.bundleIdentifier)
-    return nil
+      lastActionAt = Date()
+      minimizeWindows(bundleIdentifier: pending.bundleIdentifier)
+      return nil
+    case .showExpose:
+      guard
+        clickGestureCompletes(
+          down: pending.downPoint, up: upPoint, downAt: pending.downAt, now: Date())
+      else {
+        return Unmanaged.passUnretained(event)
+      }
+
+      lastActionAt = Date()
+      showAppExpose(dockElement: pending.dockElement, bundleIdentifier: pending.bundleIdentifier)
+      return nil
+    }
+  }
+
+  private func dockSupportsExpose(_ element: AXUIElement) -> Bool {
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(element, &names) == .success,
+      let names = names as? [String]
+    else {
+      return false
+    }
+    return names.contains("AXShowExpose")
+  }
+
+  private func showAppExpose(dockElement: AXUIElement, bundleIdentifier: String) {
+    let result = AXUIElementPerformAction(dockElement, "AXShowExpose" as CFString)
+    if result != .success {
+      fputs(
+        "DockClickToggle: AXShowExpose failed for \(bundleIdentifier) (\(result.rawValue)), trying AXPress.\n",
+        stderr)
+      AXUIElementPerformAction(dockElement, kAXPressAction as CFString)
+    }
   }
 
   private func writeStatus(state: String, eventTapCreated: Bool, lastError: String?) {
@@ -418,10 +476,12 @@ final class DockClickToggle {
       || flags.contains(.maskControl) || flags.contains(.maskShift)
   }
 
-  private func dockItem(at point: CGPoint) -> DockItem? {
+  private func dockItem(at point: CGPoint) -> DockEntry? {
     refreshDockItemCacheIfNeeded()
 
-    return DockClickToggleCore.dockItem(at: point, in: dockItemCache)
+    let items = dockItemCache.map { $0.item }
+    guard let index = dockItemIndex(at: point, in: items) else { return nil }
+    return dockItemCache[index]
   }
 
   private func refreshDockItemCacheIfNeeded() {
@@ -434,7 +494,7 @@ final class DockClickToggle {
     lastDockCacheRefresh = Date()
   }
 
-  private func loadDockItems() -> [DockItem] {
+  private func loadDockItems() -> [DockEntry] {
     guard
       let dock = NSRunningApplication.runningApplications(
         withBundleIdentifier: "com.apple.dock"
@@ -456,7 +516,7 @@ final class DockClickToggle {
       else {
         return nil
       }
-      return DockItem(title: title, url: url, frame: frame)
+      return DockEntry(item: DockItem(title: title, url: url, frame: frame), element: element)
     }
   }
 
